@@ -3,7 +3,7 @@ module github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager
 go 1.26.1
 
 require (
-	fyne.io/fyne/v2 v2.8.4
+	fyne.io/fyne/v2 v2.8.5
 	golang.design/x/clipboard v0.11.0
 )
 
