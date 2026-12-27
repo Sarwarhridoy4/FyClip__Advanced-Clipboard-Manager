@@ -23,7 +23,7 @@ jobs:
     - name: Install build dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y build-essential debhelper dpkg-dev libgl1-mesa-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libgl-dev libxxf86vm-dev libxkbcommon-dev libwayland-dev libxkbcommon-x11-dev libx11-dev libxext-dev libxrender-dev libxfixes-dev libxss-dev libxtst-dev libasound2-dev libpulse-dev
+        sudo apt-get install -y build-essential debhelper dpkg-dev rsync libgl1-mesa-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libgl-dev libxxf86vm-dev libxkbcommon-dev libwayland-dev libxkbcommon-x11-dev libx11-dev libxext-dev libxrender-dev libxfixes-dev libxss-dev libxtst-dev libasound2-dev libpulse-dev
         
     - name: Get version from tag
       id: get_version

@@ -128,7 +128,7 @@ build_deb_package() {
     cd "${DEB_BUILD_DIR}"
     
     # Build the package
-    dpkg-buildpackage -us -uc -b
+    dpkg-buildpackage -us -uc -b -d
     
     cd - > /dev/null
     
