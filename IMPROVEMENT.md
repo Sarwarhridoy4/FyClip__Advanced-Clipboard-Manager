@@ -27,6 +27,20 @@
 > single-sourced from `internal/version`. The §3 UI/UX redesign items (U1–U12) and the larger §4
 > performance redesigns (P1 event-driven monitoring, P6/P8 storage/thumbnail pipeline) remain open
 > roadmap items — only their cheap, bug-adjacent subsets landed with the §2 fixes.
+>
+> **Status update 3 — §3/§4 implementation pass (2026-12-27, PR #117):** U1–U12 and P1–P12 are
+> implemented (toolbar collapse + More menu, persisted window geometry + StartMinimized, two-line
+> rows with thumbnails/category/meta + empty states, debounced search with wired Aa/regex/fuzzy
+> options and inline regex errors, plain-text preview default + file actions, type-to-filter Quick
+> Panel, real Settings dialog bound to `config.json` with live apply, status-bar feedback + Undo,
+> ID-resolved tray items, adaptive monitor backoff with bytes.Equal change detection, incremental
+> pinnedCount, bounded DisplayText/preview, async thumbnails, light save validation + BestSpeed,
+> precompiled category regexes, direct-write copy path, dead `CheckMemoryPressure`/`ItemPool`
+> removed, corrupt-history quarantine). Remaining Phase-3 items only: true event-driven
+> monitoring / real global hotkey (per-platform hooks), content-addressed image blob storage,
+> right-click row context menus and double-click-to-copy. §8 checklist items are covered by the
+> new regression tests + benchmarks (`remaining_fixes_test.go`, `BenchmarkBulkDelete1000`,
+> `BenchmarkDisplayText80_10MB`, …) except the manual idle-profile measurement (needs a desktop).
 
 ---
 

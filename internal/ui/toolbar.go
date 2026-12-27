@@ -87,6 +87,12 @@ type Toolbar struct {
 	sortBtn        *widget.Button
 	dateFilterBtn  *widget.Button
 
+	// onQuickPanel, if set, opens the quick panel (set by MainWindow).
+	onQuickPanel func()
+	// onSettingsApply, if set, persists settings to config (app
+	// layer). The toolbar still applies live effects itself.
+	onSettingsApply func(SettingsValues) error
+
 	// onThemeChanged, if set, is called with "Light"/"Dark"/"System"
 	// whenever the user picks a theme, so the app layer can persist
 	// the choice to config (B7). Set via MainWindow.SetThemeChangeHandler.
@@ -104,25 +110,32 @@ func NewToolbar(window fyne.Window, app fyne.App, manager *clipboard.Manager, li
 }
 
 // Build creates the toolbar widget.
+//
+// One primary row with the everyday actions (Copy, Pin, Delete,
+// Pinned Only, Pause, Quick Panel, Select, More) plus a bulk row
+// that appears in selection mode (U1). Everything else lives behind
+// the "More" menu instead of two further grid rows of buttons whose
+// labels truncated at the default window size.
 func (t *Toolbar) Build() fyne.CanvasObject {
 	copyBtn := widget.NewButtonWithIcon("Copy", theme.ContentCopyIcon(), t.onCopy)
 	pinBtn := widget.NewButtonWithIcon("Pin", theme.ConfirmIcon(), t.onPin)
+	deleteBtn := widget.NewButtonWithIcon("Delete", theme.DeleteIcon(), t.onDelete)
 	t.favoritesBtn = widget.NewButtonWithIcon("Pinned Only", theme.RadioButtonIcon(), t.onFavorites)
 	t.pauseBtn = widget.NewButtonWithIcon("Pause", theme.MediaPauseIcon(), t.onPause)
-	deleteBtn := widget.NewButtonWithIcon("Delete", theme.DeleteIcon(), t.onDelete)
-	clearBtn := widget.NewButtonWithIcon("Clear", theme.ContentClearIcon(), t.onClear)
-	snippetsBtn := widget.NewButtonWithIcon("Snippets", theme.FolderOpenIcon(), t.onSnippets)
-	_ = snippetsBtn
-	settingsBtn := widget.NewButtonWithIcon("Settings", theme.SettingsIcon(), t.onSettings)
-	exportBtn := widget.NewButtonWithIcon("Export", theme.DocumentSaveIcon(), t.onExport)
-	refreshBtn := widget.NewButtonWithIcon("Refresh", theme.ViewRefreshIcon(), t.onRefresh)
-	backupBtn := widget.NewButtonWithIcon("Backup", theme.DocumentSaveIcon(), t.onBackup)
-	restoreBtn := widget.NewButtonWithIcon("Restore", theme.DocumentIcon(), t.onRestore)
-	t.sortBtn = widget.NewButtonWithIcon("Sort", theme.CalendarIcon(), t.onToggleSortDate)
-	t.dateFilterBtn = widget.NewButtonWithIcon("Filter", theme.CalendarIcon(), t.onFilterByDate)
+	quickBtn := widget.NewButtonWithIcon("Quick Panel", theme.SearchIcon(), func() {
+		if t.onQuickPanel != nil {
+			t.onQuickPanel()
+		}
+	})
+	t.selectModeBtn = widget.NewButtonWithIcon("Select", theme.CheckButtonIcon(), t.onToggleSelectMode)
+	moreBtn := widget.NewButtonWithIcon("More", theme.MenuIcon(), t.onMoreClicked)
+
+	// Kept for state display helpers; not in the primary row (U1).
 	t.themeBtn = widget.NewButtonWithIcon("Theme", theme.ColorPaletteIcon(), t.onThemeButtonClicked)
 	t.createThemeMenu()
-	t.selectModeBtn = widget.NewButtonWithIcon("Select", theme.CheckButtonIcon(), t.onToggleSelectMode)
+	t.sortBtn = widget.NewButtonWithIcon("Sort by Date", theme.CalendarIcon(), t.onToggleSortDate)
+	t.dateFilterBtn = widget.NewButtonWithIcon("Filter by Date", theme.CalendarIcon(), t.onFilterByDate)
+
 	t.bulkSelectAll = widget.NewButtonWithIcon("All", theme.MenuIcon(), t.onSelectAll)
 	t.bulkClearSel = widget.NewButtonWithIcon("None", theme.CancelIcon(), t.onClearSelection)
 	t.bulkPinBtn = widget.NewButtonWithIcon("Pin", theme.ConfirmIcon(), t.onBulkPin)
@@ -134,24 +147,76 @@ func (t *Toolbar) Build() fyne.CanvasObject {
 	t.bulkUnpinBtn.Hide()
 	t.bulkDeleteBtn.Hide()
 
-	row1 := container.NewGridWithColumns(6, copyBtn, pinBtn, t.favoritesBtn, t.pauseBtn, deleteBtn, clearBtn)
-	row2 := container.NewGridWithColumns(9, snippetsBtn, t.themeBtn, t.sortBtn, t.dateFilterBtn, settingsBtn, exportBtn, refreshBtn, backupBtn, restoreBtn)
-	row3 := container.NewHBox(t.selectModeBtn, t.bulkSelectAll, t.bulkClearSel, widget.NewSeparator(), t.bulkPinBtn, t.bulkUnpinBtn, t.bulkDeleteBtn)
+	row1 := container.NewHBox(copyBtn, pinBtn, deleteBtn, t.favoritesBtn, t.pauseBtn, quickBtn, t.selectModeBtn, moreBtn)
+	row2 := container.NewHBox(t.bulkSelectAll, t.bulkClearSel, widget.NewSeparator(), t.bulkPinBtn, t.bulkUnpinBtn, t.bulkDeleteBtn)
 
-	t.container = container.NewVBox(row1, row2, row3)
+	t.container = container.NewVBox(row1, row2)
 	t.refreshToggleLabels()
 	return t.container
 }
 
+// SetQuickPanelHandler registers the quick-panel opener (U1).
+func (t *Toolbar) SetQuickPanelHandler(fn func()) {
+	t.onQuickPanel = fn
+}
+
+// onMoreClicked shows the overflow menu (U1). Built fresh each time
+// so state labels (sort/date/theme) are current.
+func (t *Toolbar) onMoreClicked() {
+	if t.window == nil {
+		return
+	}
+	sortLabel := "Sort by Date: Off"
+	if t.manager.IsSortByDate() {
+		sortLabel = "Sort by Date: On"
+	}
+	filterLabel := "Filter by Date: Off"
+	if t.manager.IsDateFilterActive() {
+		filterLabel = "Filter by Date: On"
+	}
+	themeLabel := "Theme"
+	if t.app != nil && t.app.Settings() != nil {
+		themeLabel = "Theme: " + themeNameForTheme(t.app.Settings().Theme())
+	}
+
+	menu := fyne.NewMenu("",
+		fyne.NewMenuItem("Export selected item", t.onExport),
+		fyne.NewMenuItem("Backup", t.onBackup),
+		fyne.NewMenuItem("Restore", t.onRestore),
+		fyne.NewMenuItem("Snippets", t.onSnippets),
+		fyne.NewMenuItemSeparator(),
+		fyne.NewMenuItem(sortLabel, t.onToggleSortDate),
+		fyne.NewMenuItem(filterLabel, t.onFilterByDate),
+		fyne.NewMenuItem(themeLabel, t.onThemeButtonClicked),
+		fyne.NewMenuItemSeparator(),
+		fyne.NewMenuItem("Settings", t.onSettings),
+		fyne.NewMenuItem("Refresh", t.onRefresh),
+		fyne.NewMenuItem("Clear history (unpinned)", t.onClear),
+	)
+
+	popup := widget.NewPopUpMenu(menu, t.window.Canvas())
+	popup.Resize(popup.MinSize())
+	winSize := t.window.Canvas().Size()
+	menuSize := popup.MinSize()
+	popup.ShowAtPosition(fyne.NewPos(
+		(winSize.Width-menuSize.Width)/2,
+		(winSize.Height-menuSize.Height)/2,
+	))
+}
+
 func (t *Toolbar) refreshToggleLabels() {
 	if t.favoritesBtn != nil {
+		// Stable label (U1): state is conveyed by icon + importance,
+		// not by relabelling the button and reflowing the toolbar.
+		t.favoritesBtn.SetText("Pinned Only")
 		if t.manager.IsPinnedOnly() {
-			t.favoritesBtn.SetText("Show All")
-			t.favoritesBtn.SetIcon(theme.MenuIcon())
+			t.favoritesBtn.SetIcon(theme.ConfirmIcon())
+			t.favoritesBtn.Importance = widget.HighImportance
 		} else {
-			t.favoritesBtn.SetText("Pinned Only")
 			t.favoritesBtn.SetIcon(theme.RadioButtonIcon())
+			t.favoritesBtn.Importance = widget.LowImportance
 		}
+		t.favoritesBtn.Refresh()
 	}
 	if t.pauseBtn != nil {
 		if t.manager.IsMonitoringPaused() {
@@ -178,13 +243,13 @@ func (t *Toolbar) updateDateFilterButton() {
 		return
 	}
 
+	t.dateFilterBtn.SetText("Filter by Date")
 	if t.manager.IsDateFilterActive() {
-		t.dateFilterBtn.SetText("Date Filter: ON")
 		t.dateFilterBtn.Importance = widget.HighImportance
 	} else {
-		t.dateFilterBtn.SetText("Filter Date")
 		t.dateFilterBtn.Importance = widget.LowImportance
 	}
+	t.dateFilterBtn.Refresh()
 }
 
 // updateSortButton updates the sort button appearance based on current state
@@ -193,13 +258,13 @@ func (t *Toolbar) updateSortButton() {
 		return
 	}
 
+	t.sortBtn.SetText("Sort by Date")
 	if t.manager.IsSortByDate() {
-		t.sortBtn.SetText("Order: Date")
 		t.sortBtn.Importance = widget.HighImportance
 	} else {
-		t.sortBtn.SetText("Sort Date")
 		t.sortBtn.Importance = widget.LowImportance
 	}
+	t.sortBtn.Refresh()
 }
 
 // updateThemeButton updates the theme button text and icon based on current theme
@@ -508,8 +573,8 @@ func parseDateRange(fromText, toText string) (time.Time, time.Time, error) {
 			return time.Time{}, time.Time{}, fmt.Errorf("invalid to date %q: %w", toText, err)
 		}
 	}
-	if from.After(to) && !from.IsZero() && !to.IsZero() {
-		from, to = to, from
+	if !from.IsZero() && !to.IsZero() && from.After(to) {
+		return time.Time{}, time.Time{}, fmt.Errorf("from date %s is after to date %s", from.Format("2006-01-02"), to.Format("2006-01-02"))
 	}
 	return from, to, nil
 }
@@ -521,8 +586,8 @@ func (t *Toolbar) onPause() {
 		t.manager.ResumeMonitoring()
 		ShowNotification(t.app, "Clipboard monitoring resumed")
 	} else {
-		t.manager.PauseMonitoringFor(5 * time.Minute)
-		ShowNotification(t.app, "Clipboard monitoring paused for 5 minutes")
+		t.manager.PauseMonitoringDefault()
+		ShowNotification(t.app, "Clipboard monitoring paused (see status bar for remaining time)")
 	}
 	t.refreshToggleLabels()
 }
@@ -545,7 +610,8 @@ func (t *Toolbar) onDelete() {
 		t.list.UnselectAll()
 		t.list.Refresh()
 	}
-	ShowNotification(t.app, "Item deleted!")
+	ShowNotification(t.app, "Item deleted")
+	ShowUndoButton()
 }
 
 // onClear handles clear button.
@@ -564,7 +630,8 @@ func (t *Toolbar) onClear() {
 				t.list.UnselectAll()
 				t.list.Refresh()
 			}
-			ShowNotification(t.app, "History cleared!")
+			ShowNotification(t.app, "History cleared")
+			ShowUndoButton()
 		},
 		t.window,
 	)
@@ -672,28 +739,33 @@ func (t *Toolbar) onBulkDelete() {
 			t.list.ClearSelection()
 			t.list.Refresh()
 			ShowNotification(t.app, fmt.Sprintf("%d items deleted", count))
+			ShowUndoButton()
 		},
 		t.window,
 	)
 }
 
-// onSnippets opens snippets management dialog
+// onSnippets opens snippets management dialog (U8): in-place list
+// refresh (previously delete recursed into a fresh dialog, stacking
+// windows), Edit support, and a multi-line content editor.
 func (t *Toolbar) onSnippets() {
-	// Use a local variable to track selection
-	var selectedIndex int = -1
+	var selectedIndex = -1
 	snippets := t.manager.GetSnippets()
-	
-	// Create info label
+
 	infoLabel := widget.NewLabel("Snippets - Manage your text templates")
 	infoLabel.Alignment = fyne.TextAlignCenter
-	
-	// Variable reference label
+
 	varLabel := widget.NewLabel("Variables: {{date}} {{time}} {{datetime}} {{clipboard}} {{year}} {{month}} {{day}}")
 	varLabel.Alignment = fyne.TextAlignCenter
 	varLabel.Wrapping = fyne.TextWrapWord
 	varLabel.TextStyle.Italic = true
-	
-	// Create a list of snippets
+
+	previewTitle := widget.NewLabel("")
+	previewTitle.TextStyle.Bold = true
+	previewContent := widget.NewLabel("")
+	previewContent.Wrapping = fyne.TextWrapWord
+	previewCard := widget.NewCard("", "", container.NewVBox(previewTitle, previewContent))
+
 	list := widget.NewList(
 		func() int { return len(snippets) },
 		func() fyne.CanvasObject {
@@ -713,16 +785,15 @@ func (t *Toolbar) onSnippets() {
 			}
 		},
 	)
-	
-	// Preview area for selected snippet
-	previewTitle := widget.NewLabel("")
-	previewTitle.TextStyle.Bold = true
-	previewContent := widget.NewLabel("")
-	previewContent.Wrapping = fyne.TextWrapWord
-	
-	previewCard := widget.NewCard("", "", container.NewVBox(previewTitle, previewContent))
-	
-	// Update preview when selection changes
+
+	reload := func() {
+		snippets = t.manager.GetSnippets()
+		selectedIndex = -1
+		previewTitle.SetText("")
+		previewContent.SetText("")
+		list.Refresh()
+	}
+
 	list.OnSelected = func(id widget.ListItemID) {
 		selectedIndex = int(id)
 		if id >= 0 && id < len(snippets) {
@@ -732,66 +803,78 @@ func (t *Toolbar) onSnippets() {
 				titleText = s.Title + " (" + s.Abbreviation + ")"
 			}
 			previewTitle.SetText(titleText)
-			// Expand template variables for preview
 			clipboardContent := ""
 			if fyne.CurrentApp() != nil && fyne.CurrentApp().Clipboard() != nil {
 				clipboardContent = fyne.CurrentApp().Clipboard().Content()
 			}
-			expanded := t.manager.ExpandSnippetWithClipboard(s.Content, clipboardContent)
-			previewContent.SetText(expanded)
+			previewContent.SetText(t.manager.ExpandSnippetWithClipboard(s.Content, clipboardContent))
 		}
 	}
-	
-	// Buttons
+
 	useBtn := widget.NewButton("Use", func() {
 		if selectedIndex < 0 || selectedIndex >= len(snippets) {
 			ShowNotification(t.app, "No snippet selected!")
 			return
 		}
 		s := snippets[selectedIndex]
-		// Expand template variables
 		clipboardContent := ""
 		if fyne.CurrentApp() != nil && fyne.CurrentApp().Clipboard() != nil {
 			clipboardContent = fyne.CurrentApp().Clipboard().Content()
 		}
 		expanded := t.manager.ExpandSnippetWithClipboard(s.Content, clipboardContent)
-		fyne.CurrentApp().Clipboard().SetContent(expanded)
+		// Via the manager (U6): programmatic-copy suppression applies.
+		if err := t.manager.CopyTextToClipboard(expanded); err != nil {
+			ShowNotification(t.app, fmt.Sprintf("Copy failed: %v", err))
+			return
+		}
 		ShowNotification(t.app, "Snippet copied to clipboard!")
 	})
-	
+
 	addBtn := widget.NewButton("Add", func() {
-		t.showAddSnippetDialog()
+		t.showSnippetEditor(nil, reload)
 	})
-	
+
+	editBtn := widget.NewButton("Edit", func() {
+		if selectedIndex < 0 || selectedIndex >= len(snippets) {
+			ShowNotification(t.app, "No snippet selected!")
+			return
+		}
+		s := snippets[selectedIndex]
+		if s.IsSystem {
+			ShowNotification(t.app, "System snippets cannot be edited!")
+			return
+		}
+		existing := s
+		t.showSnippetEditor(&existing, reload)
+	})
+
 	deleteBtn := widget.NewButton("Delete", func() {
 		if selectedIndex < 0 || selectedIndex >= len(snippets) {
 			ShowNotification(t.app, "No snippet selected!")
 			return
 		}
 		s := snippets[selectedIndex]
-		
-		// Check if it's a system snippet
+
 		if s.IsSystem {
 			ShowNotification(t.app, "Cannot delete system snippet!")
 			return
 		}
-		
+
 		dialog.ShowConfirm("Delete Snippet", "Are you sure you want to delete \""+s.Title+"\"?", func(confirmed bool) {
-			if confirmed {
-				err := t.manager.DeleteSnippet(s.ID)
-				if err != nil {
-					ShowNotification(t.app, "Failed to delete snippet!")
-					return
-				}
-				ShowNotification(t.app, "Snippet deleted!")
-				// Refresh the dialog
-				t.onSnippets()
+			if !confirmed {
+				return
 			}
+			if err := t.manager.DeleteSnippet(s.ID); err != nil {
+				ShowNotification(t.app, "Failed to delete snippet!")
+				return
+			}
+			ShowNotification(t.app, "Snippet deleted!")
+			reload()
 		}, t.window)
 	})
-	
-	buttonBox := container.NewHBox(useBtn, addBtn, deleteBtn)
-	
+
+	buttonBox := container.NewHBox(useBtn, addBtn, editBtn, deleteBtn)
+
 	content := container.NewVBox(
 		infoLabel,
 		varLabel,
@@ -805,24 +888,33 @@ func (t *Toolbar) onSnippets() {
 	dialog.ShowCustom("Snippets", "Close", content, t.window)
 }
 
-// showAddSnippetDialog shows a dialog to add a new snippet
-func (t *Toolbar) showAddSnippetDialog() {
-	// Title input
+// showSnippetEditor adds (existing == nil) or edits a snippet in a
+// dialog with a multi-line content entry (U8), then calls onSaved so
+// the parent list refreshes in place.
+func (t *Toolbar) showSnippetEditor(existing *clipboard.Snippet, onSaved func()) {
 	titleEntry := widget.NewEntry()
 	titleEntry.PlaceHolder = "Snippet title (e.g., Email Signature)"
-	
-	// Content input - using a large entry
-	contentEntry := widget.NewEntry()
+
+	// Multi-line content editor (U8): previously a single-line entry.
+	contentEntry := widget.NewMultiLineEntry()
 	contentEntry.PlaceHolder = "Snippet content - Use variables like {{date}}, {{clipboard}}, etc."
-	
-	// Abbreviation input
+	contentEntry.Resize(fyne.NewSize(420, 140))
+
 	abbrEntry := widget.NewEntry()
 	abbrEntry.PlaceHolder = "Short abbreviation (optional, e.g., sig)"
-	
-	// Category input
+
 	categoryEntry := widget.NewEntry()
 	categoryEntry.PlaceHolder = "Category (optional, e.g., General)"
-	
+
+	dialogTitle := "Add Snippet"
+	if existing != nil {
+		dialogTitle = "Edit Snippet"
+		titleEntry.SetText(existing.Title)
+		contentEntry.SetText(existing.Content)
+		abbrEntry.SetText(existing.Abbreviation)
+		categoryEntry.SetText(existing.Category)
+	}
+
 	form := container.NewVBox(
 		widget.NewLabel("Title:"),
 		titleEntry,
@@ -833,45 +925,81 @@ func (t *Toolbar) showAddSnippetDialog() {
 		widget.NewLabel("Content:"),
 		contentEntry,
 	)
-	
-	dialog.ShowCustomConfirm("Add Snippet", "Save", "Cancel", form, func(confirmed bool) {
+
+	dialog.ShowCustomConfirm(dialogTitle, "Save", "Cancel", form, func(confirmed bool) {
 		if !confirmed {
 			return
 		}
-		
-		if titleEntry.Text == "" {
+
+		if strings.TrimSpace(titleEntry.Text) == "" {
 			ShowNotification(t.app, "Title is required!")
 			return
 		}
-		if contentEntry.Text == "" {
+		if strings.TrimSpace(contentEntry.Text) == "" {
 			ShowNotification(t.app, "Content is required!")
 			return
 		}
-		
-		snippet := clipboard.Snippet{
-			Title:        titleEntry.Text,
-			Content:      contentEntry.Text,
-			Abbreviation: abbrEntry.Text,
-			Category:     categoryEntry.Text,
+
+		if existing != nil {
+			updated := *existing
+			updated.Title = titleEntry.Text
+			updated.Content = contentEntry.Text
+			updated.Abbreviation = abbrEntry.Text
+			updated.Category = categoryEntry.Text
+			if err := t.manager.UpdateSnippet(updated); err != nil {
+				ShowNotification(t.app, "Failed to save snippet!")
+				return
+			}
+			ShowNotification(t.app, "Snippet updated!")
+		} else {
+			snippet := clipboard.Snippet{
+				Title:        titleEntry.Text,
+				Content:      contentEntry.Text,
+				Abbreviation: abbrEntry.Text,
+				Category:     categoryEntry.Text,
+			}
+			if err := t.manager.AddSnippet(snippet); err != nil {
+				ShowNotification(t.app, "Failed to save snippet!")
+				return
+			}
+			ShowNotification(t.app, "Snippet saved!")
 		}
-		
-		err := t.manager.AddSnippet(snippet)
-		if err != nil {
-			ShowNotification(t.app, "Failed to save snippet!")
-			return
+		if onSaved != nil {
+			onSaved()
 		}
-		
-		ShowNotification(t.app, "Snippet saved!")
 	}, t.window)
 }
 
-// onSettings opens settings dialog
+// onSettings opens the real settings dialog (U8), bound to the
+// persisted config: theme, start-minimised, notifications, monitor
+// interval, pause duration and the history limit. Values persist via
+// the app-layer handler (if registered) and apply live immediately.
 func (t *Toolbar) onSettings() {
+	// Current values: app-layer provider wins, manager/toolbar
+	// state fills the gaps (older installs / tests).
+	vals := SettingsValues{
+		Theme:               themeNameForTheme(theme.DefaultTheme()),
+		MaxHistory:          t.manager.GetMaxHistory(),
+		MonitoringIntervalMS: 500,
+		PauseSeconds:        int(t.manager.GetPauseDuration().Seconds()),
+		EnableNotifications: true,
+	}
+	if t.app != nil && t.app.Settings() != nil {
+		vals.Theme = themeNameForTheme(t.app.Settings().Theme())
+	}
+	if settingsProvider != nil {
+		if provided, ok := settingsProvider(); ok {
+			vals = provided
+		}
+	}
+
+	// Theme
+	themeRadio := widget.NewRadioGroup([]string{"System", "Dark", "Light"}, nil)
+	themeRadio.SetSelected(vals.Theme)
+
+	// Max history (presets + the actual current value, B10)
 	options := []string{"100", "500", "1000"}
-	current := strconv.Itoa(t.manager.GetMaxHistory())
-	// B10: if the current limit is not one of the presets (e.g. it was
-	// reduced by memory-pressure handling), offer it as an option
-	// instead of silently pretending it is "1000".
+	current := strconv.Itoa(vals.MaxHistory)
 	found := false
 	for _, o := range options {
 		if o == current {
@@ -882,24 +1010,101 @@ func (t *Toolbar) onSettings() {
 	if !found {
 		options = append(options, current)
 	}
-	radio := widget.NewRadioGroup(options, nil)
-	radio.SetSelected(current)
+	historyRadio := widget.NewRadioGroup(options, nil)
+	historyRadio.SetSelected(current)
 
-	content := container.NewVBox(
+	startMinChk := widget.NewCheck("Start minimized (tray only)", nil)
+	startMinChk.SetChecked(vals.StartMinimized)
+
+	notifChk := widget.NewCheck("Show OS notifications for background events", nil)
+	notifChk.SetChecked(vals.EnableNotifications)
+
+	intervalEntry := widget.NewEntry()
+	intervalEntry.SetText(strconv.Itoa(vals.MonitoringIntervalMS))
+
+	pauseEntry := widget.NewEntry()
+	pauseEntry.SetText(strconv.Itoa(vals.PauseSeconds))
+
+	errLabel := widget.NewLabel("")
+	errLabel.Hide()
+
+	form := container.NewVBox(
+		widget.NewLabel("Theme"),
+		themeRadio,
+		widget.NewSeparator(),
 		widget.NewLabel("Maximum unpinned history items"),
-		radio,
+		historyRadio,
+		widget.NewSeparator(),
+		startMinChk,
+		notifChk,
+		widget.NewLabel("Clip monitoring interval (milliseconds, 100–10000)"),
+		intervalEntry,
+		widget.NewLabel("Pause duration when pausing (seconds, 1–86400)"),
+		pauseEntry,
+		errLabel,
 	)
 
-	dialog.ShowCustomConfirm("Settings", "Save", "Cancel", content, func(confirmed bool) {
+	dialog.ShowCustomConfirm("Settings", "Save", "Cancel", form, func(confirmed bool) {
 		if !confirmed {
 			return
 		}
-		limit, err := strconv.Atoi(radio.Selected)
-		if err != nil || !t.manager.SetMaxHistory(limit) {
-			ShowNotification(t.app, "Invalid history limit")
+
+		limit, err := strconv.Atoi(historyRadio.Selected)
+		if err != nil || limit <= 0 {
+			errLabel.SetText("Invalid history limit")
+			errLabel.Show()
 			return
 		}
-		ShowNotification(t.app, fmt.Sprintf("Max history set to %d", limit))
+		intervalMS, err := strconv.Atoi(strings.TrimSpace(intervalEntry.Text))
+		if err != nil || intervalMS < 100 || intervalMS > 10000 {
+			errLabel.SetText("Monitoring interval must be 100–10000 ms")
+			errLabel.Show()
+			return
+		}
+		pauseSecs, err := strconv.Atoi(strings.TrimSpace(pauseEntry.Text))
+		if err != nil || pauseSecs < 1 || pauseSecs > 86400 {
+			errLabel.SetText("Pause duration must be 1–86400 seconds")
+			errLabel.Show()
+			return
+		}
+
+		newVals := SettingsValues{
+			Theme:                themeRadio.Selected,
+			StartMinimized:       startMinChk.Checked,
+			EnableNotifications:  notifChk.Checked,
+			MonitoringIntervalMS: intervalMS,
+			PauseSeconds:         pauseSecs,
+			MaxHistory:           limit,
+		}
+		if newVals.Theme == "" {
+			newVals.Theme = vals.Theme
+		}
+
+		// Persist first (app layer); abort visibly on failure.
+		if t.onSettingsApply != nil {
+			if err := t.onSettingsApply(newVals); err != nil {
+				errLabel.SetText(fmt.Sprintf("Could not save settings: %v", err))
+				errLabel.Show()
+				return
+			}
+		}
+
+		// Apply live.
+		if !t.manager.SetMaxHistory(limit) {
+			errLabel.SetText("Invalid history limit")
+			errLabel.Show()
+			return
+		}
+		t.manager.SetMonitorInterval(time.Duration(intervalMS) * time.Millisecond)
+		t.manager.SetPauseDuration(time.Duration(pauseSecs) * time.Second)
+		SetNotificationsEnabled(notifChk.Checked)
+		if newVals.Theme != vals.Theme {
+			t.setTheme(newVals.Theme)
+		} else {
+			t.updateThemeButton()
+		}
+
+		ShowNotification(t.app, "Settings saved")
 	}, t.window)
 }
 
@@ -1053,12 +1258,24 @@ func (t *Toolbar) onBackup() {
 			defer writer.Close()
 
 			path := writer.URI().Path()
-			if err := backupMgr.ExportBackup(path, password); err != nil {
-				ShowNotification(t.app, fmt.Sprintf("Backup failed: %v", err))
-				return
-			}
-
-			ShowNotification(t.app, "Backup created successfully!")
+			// Off-thread with progress (U8): a large encrypted export
+			// used to freeze the UI thread.
+			progress := dialog.NewCustomWithoutButtons("Creating backup...", container.NewVBox(
+				widget.NewLabel("Creating encrypted backup, please wait..."),
+				widget.NewProgressBarInfinite(),
+			), t.window)
+			progress.Show()
+			go func() {
+				exportErr := backupMgr.ExportBackup(path, password)
+				fyne.Do(func() {
+					progress.Hide()
+					if exportErr != nil {
+						ShowNotification(t.app, fmt.Sprintf("Backup failed: %v", exportErr))
+						return
+					}
+					ShowNotification(t.app, "Backup created successfully!")
+				})
+			}()
 		}, t.window)
 		fileSaveDialog.SetFileName(suggested)
 		fileSaveDialog.Show()
@@ -1132,28 +1349,34 @@ func (t *Toolbar) onRestore() {
 
 			merge := mergeCheck.Checked
 
-			// Perform restore
-			if err := backupMgr.ImportBackup(path, password, merge); err != nil {
-				ShowNotification(t.app, fmt.Sprintf("Restore failed: %v", err))
-				return
-			}
-
-			// Reload history
-			if err := t.manager.ReloadHistory(); err != nil {
-				ShowNotification(t.app, fmt.Sprintf("Failed to reload history: %v", err))
-				return
-			}
-
-			if t.list != nil {
-				t.list.UnselectAll()
-				t.list.Refresh()
-			}
-
-			if merge {
-				ShowNotification(t.app, "Backup merged successfully!")
-			} else {
-				ShowNotification(t.app, "Backup restored successfully!")
-			}
+			// Off-thread with progress (U8).
+			progress := dialog.NewCustomWithoutButtons("Restoring backup...", container.NewVBox(
+				widget.NewLabel("Restoring backup, please wait..."),
+				widget.NewProgressBarInfinite(),
+			), t.window)
+			progress.Show()
+			go func() {
+				restoreErr := backupMgr.ImportBackup(path, password, merge)
+				if restoreErr == nil {
+					restoreErr = t.manager.ReloadHistory()
+				}
+				fyne.Do(func() {
+					progress.Hide()
+					if restoreErr != nil {
+						ShowNotification(t.app, fmt.Sprintf("Restore failed: %v", restoreErr))
+						return
+					}
+					if t.list != nil {
+						t.list.UnselectAll()
+						t.list.Refresh()
+					}
+					if merge {
+						ShowNotification(t.app, "Backup merged successfully!")
+					} else {
+						ShowNotification(t.app, "Backup restored successfully!")
+					}
+				})
+			}()
 		}, t.window)
 	}, t.window)
 

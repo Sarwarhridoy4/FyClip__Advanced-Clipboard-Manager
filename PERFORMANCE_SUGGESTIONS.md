@@ -204,13 +204,79 @@ Text preview previously called `setMarkdown` (full parse) twice per selection; t
 appended before the single parse. `onQuickPaste` previously copied the entire filtered history via
 `GetFiltered()` to find one item; it now uses `FindIndexByID`.
 
-### Still open (see IMPROVEMENT.md §4)
+### 21. Adaptive monitor polling + bytes.Equal change detection ✅ (P1)
 
-Monitor polling cost (P1 — up to ~5 helper execs + full-content hashing every 300ms while idle on
-Linux), `DisplayText` full-content sanitisation per row (P5), synchronous thumbnail generation at
-capture/load (P6), whole-history `json.Marshal` + per-save re-validation in `Storage.Save` (P8),
-per-capture regex recompilation in `AutoDetectCategory` (P9), and the dead `CheckMemoryPressure`
-helper (no callers) all remain as documented in `IMPROVEMENT.md`.
+**File:** `internal/clipboard/monitor.go`
+
+The 300ms fixed ticker is now a timer with backoff: while the clipboard is unchanged the interval
+grows ×1.5 per tick up to 2s (base interval is config-driven via `SetInterval`), and any change
+resets it instantly. `checkClipboard` compares payloads with `bytes.Equal` against the last-seen
+bytes per kind before any SHA-256 is computed, and an unchanged text clipboard skips the
+image/HTML/file probes entirely (previously an empty text read triggered up to 4 subprocess reads
+per tick). No native reads happen while paused; the loop also wakes at the base interval during a
+pause only to notice resume. Event-driven monitoring (`wl-paste --watch`, XCB events,
+`AddClipboardFormatListener`) remains the Phase-3 end state — see `IMPROVEMENT.md` §7.
+
+### 22. Bounded DisplayText + preview sniff/render caps ✅ (P5)
+
+**Files:** `internal/clipboard/item.go` (`displayTextBounded`), `internal/ui/preview.go`
+
+`DisplayText(80)` now stops emitting after 80 runes instead of sanitising the whole item and
+materialising `[]rune(content)` per row render. Preview detection runs on a 16KB sample and
+rendering caps at 512KB (full content still available via Copy).
+
+### 23. Async thumbnails everywhere ✅ (P6/P12)
+
+**Files:** `internal/clipboard/manager.go` (`scheduleThumbnail`), `storage.go`, `monitor.go`
+
+Thumbnail generation moved off both hot paths: the monitor no longer decodes/resizes synchronously
+at capture, and `Storage.Load` no longer backfills thumbnails during startup. The manager spawns a
+background goroutine per missing thumbnail (capture-time and load-time backfill), stores the result
+by ID, marks dirty, and the debounced save persists it. Shutdown waits for in-flight generations.
+
+### 24. Light save validation + gzip BestSpeed + bytes.TrimLeft ✅ (P8)
+
+**File:** `internal/clipboard/storage.go`
+
+Saves now run shape-only validation (count, unique IDs, type range): full per-item UTF-8 validation
+already ran at capture (`AddItem`) and still runs at `Load` for data from disk. Load peeks at the
+first JSON byte with `bytes.TrimLeft` instead of copying the whole plaintext to a string. gzip
+level is `BestSpeed` (base64 image payloads barely compress).
+
+### 25. Precompiled category regexes + sampled classification ✅ (P9)
+
+**File:** `internal/clipboard/item.go`
+
+Email/phone/file-path patterns compiled once at init instead of per capture; code-snippet
+indicators scan only the first 4KB; `isJSON` uses `json.Valid` instead of materialising the value
+tree (bracket-shape heuristic beyond 64KB).
+
+### 26. Direct-write copy path + stored-hash reuse ✅ (P10)
+
+**File:** `internal/clipboard/manager.go` (`copyItemToClipboard`, `clipboardWriteHash`)
+
+Copies no longer allocate a full-content duplicate and wipe it with 3×crypto/rand passes; the
+item's own strings are written directly (the history retains the original anyway). The
+programmatic-copy suppression hash reuses the capture-time `Item.Hash` (identical algorithm)
+instead of re-hashing up to 50MB per copy.
+
+### 27. Incremental pinnedCount + dead-code removal ✅ (P2/P11)
+
+**Files:** `internal/clipboard/manager.go`, deleted `pool.go`
+
+`GetStats` no longer rescans history to count pinned items (`pinnedCount` maintained on every
+pin/unpin/add/remove and recomputed by `buildIndexMaps`). Deleted: `CheckMemoryPressure` +
+helpers (no callers; forced `runtime.GC()` under the manager lock and irreversibly shrank
+`maxHistoryItems`) and `ItemPool` (`AddItem` copied the pooled pointer by value into history and
+never returned it; `Put` missed field resets). `GenerateThumbnail`/`CompressImage` now share one
+`resizeNearest`; the UI preview uses the exported `clipboard.FormatFileSize`.
+
+### Still open (Phase 3, see IMPROVEMENT.md §7)
+
+True event-driven clipboard monitoring and a real global hotkey (per-platform), content-addressed
+image blob storage under `~/.fyclip/blobs/` (so a text copy doesn't rewrite image bytes), and
+streaming marshal→gzip→encrypt on save. Idle cost today is ~0.5 polls/sec at the 2s backoff cap
+(down from 3.3Hz + full-content hashing).
 
 ---
 
@@ -236,6 +302,13 @@ helper (no callers) all remain as documented in `IMPROVEMENT.md`.
 18. ✅ `updateFiltered` day-boundary hoist
 19. ✅ Save generation counter (`markDirtyLocked`) — pin/copy-count persistence, no lost dirty flag
 20. ✅ Preview single markdown parse; `onQuickPaste` by-ID lookup (no full-history copy)
+21. ✅ Adaptive monitor backoff + `bytes.Equal` change detection before hashing
+22. ✅ Bounded `DisplayText` (stops at maxLen runes); preview sniff ≤16KB / render ≤512KB
+23. ✅ Async thumbnail generation (capture + load backfill); Load never decodes images
+24. ✅ Light save validation; gzip BestSpeed; `bytes.TrimLeft` on load
+25. ✅ Precompiled category regexes; 4KB classify sample; `json.Valid`
+26. ✅ Direct-write copy path (no copy+wipe); stored-hash reuse for suppression
+27. ✅ Incremental `pinnedCount`; dead `CheckMemoryPressure`/`ItemPool` removed
 
 ---
 

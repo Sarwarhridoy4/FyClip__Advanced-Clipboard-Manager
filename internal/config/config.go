@@ -27,7 +27,7 @@ func DefaultConfig() *Config {
 		MonitoringInterval:  500 * time.Millisecond,
 		StartMinimized:      false,
 		Theme:               "system",
-		PauseDuration:       30 * time.Second,
+		PauseDuration:       5 * time.Minute,
 		AutoSaveInterval:    5 * time.Second,
 		EnableNotifications: true,
 	}
@@ -128,7 +128,7 @@ func (cm *ConfigManager) migrate() {
 		cm.config.MonitoringInterval = 500 * time.Millisecond
 	}
 	if cm.config.PauseDuration == 0 {
-		cm.config.PauseDuration = 30 * time.Second
+		cm.config.PauseDuration = 5 * time.Minute
 	}
 	if cm.config.AutoSaveInterval == 0 {
 		cm.config.AutoSaveInterval = 5 * time.Second

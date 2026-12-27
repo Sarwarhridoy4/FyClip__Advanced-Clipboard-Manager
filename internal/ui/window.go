@@ -20,12 +20,14 @@ type MainWindow struct {
 	manager    *clipboard.Manager
 	quickPanel *QuickPanel
 
-	list       *HistoryList
-	preview    *PreviewPane
-	toolbar    *Toolbar
-	search     *SearchBar
-	status     *StatusBar
-	keyHandler *KeyHandler
+	list        *HistoryList
+	preview     *PreviewPane
+	toolbar     *Toolbar
+	search      *SearchBar
+	status      *StatusBar
+	keyHandler  *KeyHandler
+	split       *container.Split
+	splitOffset float64
 }
 
 // KeyHandler is a hidden widget that captures keyboard shortcuts
@@ -77,13 +79,14 @@ func (kh *KeyHandler) TypedKey(key *fyne.KeyEvent) {
 			}
 		}
 	case fyne.KeySpace:
+		// Space toggles multi-selection in selection mode only (U3).
+		// It previously copied the item otherwise, which stole Space
+		// from scrolling/buttons and surprised users.
 		if kh.mw.list != nil && kh.mw.list.IsSelectionMode() {
 			idx := kh.mw.manager.GetSelectedIndex()
 			if idx >= 0 {
 				kh.mw.list.ToggleSelection(idx)
 			}
-		} else if kh.mw.toolbar != nil {
-			kh.mw.toolbar.onCopy()
 		}
 	case fyne.KeyHome:
 		kh.mw.moveToTop()
@@ -112,9 +115,10 @@ func (kh *KeyHandler) CreateRenderer() fyne.WidgetRenderer {
 // NewMainWindow creates a new main window
 func NewMainWindow(window fyne.Window, app fyne.App, manager *clipboard.Manager) *MainWindow {
 	mw := &MainWindow{
-		window:  window,
-		app:     app,
-		manager: manager,
+		window:      window,
+		app:         app,
+		manager:     manager,
+		splitOffset: 0.5,
 	}
 
 	// Create components
@@ -127,17 +131,63 @@ func NewMainWindow(window fyne.Window, app fyne.App, manager *clipboard.Manager)
 	// Create quick panel
 	mw.quickPanel = NewQuickPanel(manager, window, mw.onQuickPaste)
 
+	// Feedback routing (U9): foreground messages go to the status
+	// bar transiently instead of OS notifications; deletions arm
+	// the status-bar Undo button.
+	SetStatusMessageHook(func(message string) {
+		mw.status.SetTransient(message)
+	})
+	mw.status.SetUndoHandler(func() int {
+		return mw.manager.UndoDelete()
+	})
+	mw.status.SetRefreshHandler(mw.Refresh)
+	SetUndoHook(func() {
+		mw.status.ShowUndo()
+	})
+	mw.toolbar.SetQuickPanelHandler(func() {
+		mw.quickPanel.Show()
+	})
+
 	return mw
+}
+
+// SetSplitOffset sets the persisted list/preview split offset (U2).
+func (mw *MainWindow) SetSplitOffset(offset float64) {
+	if offset <= 0 || offset >= 1 {
+		return
+	}
+	mw.splitOffset = offset
+	if mw.split != nil {
+		mw.split.SetOffset(offset)
+	}
+}
+
+// SplitOffset returns the current list/preview split offset (U2).
+func (mw *MainWindow) SplitOffset() float64 {
+	if mw.split != nil {
+		return mw.split.Offset
+	}
+	return mw.splitOffset
 }
 
 // Build constructs the UI layout
 func (mw *MainWindow) Build() fyne.CanvasObject {
-	// Split between list and preview
-	split := container.NewHSplit(
-		mw.list.Build(),
-		mw.preview.Build(),
-	)
-	split.SetOffset(0.5)
+	// Split between list and preview. On narrow windows stack them
+	// vertically instead of squeezing both panes side by side (U2).
+	var split *container.Split
+	if mw.window != nil && mw.window.Canvas() != nil && mw.window.Canvas().Size().Width > 0 && mw.window.Canvas().Size().Width < 700 {
+		split = container.NewVSplit(
+			mw.list.Build(),
+			mw.preview.Build(),
+		)
+	} else {
+		split = container.NewHSplit(
+			mw.list.Build(),
+			mw.preview.Build(),
+		)
+	}
+	split.SetOffset(mw.splitOffset)
+	mw.split = split
 
 	// Main layout
 	content := container.NewBorder(
@@ -213,6 +263,12 @@ func (mw *MainWindow) setupShortcuts() {
 		}
 	})
 
+	copyItem.Shortcut = &desktop.CustomShortcut{KeyName: fyne.KeyC, Modifier: fyne.KeyModifierShortcutDefault}
+	deleteItem.Shortcut = &desktop.CustomShortcut{KeyName: fyne.KeyDelete}
+	searchItem.Shortcut = &desktop.CustomShortcut{KeyName: fyne.KeyF, Modifier: fyne.KeyModifierShortcutDefault}
+	backupItem.Shortcut = &desktop.CustomShortcut{KeyName: fyne.KeyB, Modifier: fyne.KeyModifierShortcutDefault}
+	restoreItem.Shortcut = &desktop.CustomShortcut{KeyName: fyne.KeyR, Modifier: fyne.KeyModifierShortcutDefault}
+
 	editMenu := fyne.NewMenu("Edit", copyItem, deleteItem, searchItem, backupItem, restoreItem)
 
 	// View menu items
@@ -226,6 +282,8 @@ func (mw *MainWindow) setupShortcuts() {
 			mw.toolbar.onToggleSortDate()
 		}
 	})
+	quickPanelItem.Shortcut = &desktop.CustomShortcut{KeyName: fyne.KeyF1}
+
 	viewMenu := fyne.NewMenu("View", quickPanelItem, sortByDateItem)
 
 	// Help menu items
@@ -295,6 +353,17 @@ func (mw *MainWindow) setupShortcuts() {
 		}
 	})
 
+	// Copy & hide: Ctrl+Enter (quick-paste mental model, U3)
+	copyHideShortcut := &desktop.CustomShortcut{KeyName: fyne.KeyEnter, Modifier: fyne.KeyModifierShortcutDefault}
+	mw.window.Canvas().AddShortcut(copyHideShortcut, func(shortcut fyne.Shortcut) {
+		if mw.toolbar != nil {
+			mw.toolbar.onCopy()
+		}
+		if mw.window != nil {
+			mw.window.Hide()
+		}
+	})
+
 	// Select All: Ctrl+A
 	selectAllShortcut := &desktop.CustomShortcut{KeyName: fyne.KeyA, Modifier: fyne.KeyModifierShortcutDefault}
 	mw.window.Canvas().AddShortcut(selectAllShortcut, func(shortcut fyne.Shortcut) {
@@ -320,10 +389,16 @@ func (mw *MainWindow) moveSelection(direction int) {
 	} else if newIndex >= count {
 		newIndex = count - 1
 	}
+	if newIndex == current {
+		return // at bounds: no refresh churn (P7)
+	}
 
 	mw.manager.SetSelected(newIndex)
 	if mw.list != nil {
-		mw.list.Refresh()
+		if current >= 0 {
+			mw.list.RefreshItem(current)
+		}
+		mw.list.RefreshItem(newIndex)
 	}
 	if mw.preview != nil {
 		mw.preview.Refresh()
@@ -332,9 +407,12 @@ func (mw *MainWindow) moveSelection(direction int) {
 
 // moveToTop moves selection to the first item
 func (mw *MainWindow) moveToTop() {
+	if mw.manager.GetFilteredCount() == 0 || mw.manager.GetSelectedIndex() == 0 {
+		return
+	}
 	mw.manager.SetSelected(0)
 	if mw.list != nil {
-		mw.list.Refresh()
+		mw.list.RefreshItem(0)
 	}
 	if mw.preview != nil {
 		mw.preview.Refresh()
@@ -344,10 +422,10 @@ func (mw *MainWindow) moveToTop() {
 // moveToBottom moves selection to the last item
 func (mw *MainWindow) moveToBottom() {
 	count := mw.manager.GetFilteredCount()
-	if count > 0 {
+	if count > 0 && mw.manager.GetSelectedIndex() != count-1 {
 		mw.manager.SetSelected(count - 1)
 		if mw.list != nil {
-			mw.list.Refresh()
+			mw.list.RefreshItem(count - 1)
 		}
 		if mw.preview != nil {
 			mw.preview.Refresh()
@@ -368,6 +446,9 @@ func (mw *MainWindow) Refresh() {
 	}
 	if mw.status != nil {
 		mw.status.Refresh()
+	}
+	if mw.search != nil {
+		mw.search.Refresh()
 	}
 }
 
@@ -402,6 +483,34 @@ func (mw *MainWindow) SetThemeChangeHandler(handler func(themeName string)) {
 	if mw.toolbar != nil {
 		mw.toolbar.onThemeChanged = handler
 	}
+}
+
+// SettingsValues carries the full settings-dialog state (U8) from
+// the toolbar to the app layer, which persists it to config and
+// applies live effects.
+type SettingsValues struct {
+	Theme              string
+	StartMinimized     bool
+	EnableNotifications bool
+	MonitoringIntervalMS int
+	PauseSeconds       int
+	MaxHistory         int
+}
+
+// SetSettingsHandler registers the app-layer settings applier.
+func (mw *MainWindow) SetSettingsHandler(handler func(SettingsValues) error) {
+	if mw.toolbar != nil {
+		mw.toolbar.onSettingsApply = handler
+	}
+}
+
+// GetSettingsValues returns current settings for prefilling the
+// dialog; filled by the app layer via SetSettingsProvider.
+var settingsProvider func() (SettingsValues, bool)
+
+// SetSettingsProvider registers the current-settings source.
+func SetSettingsProvider(provider func() (SettingsValues, bool)) {
+	settingsProvider = provider
 }
 
 // ShowQuickPanel shows the quick paste panel

@@ -11,6 +11,7 @@ import (
 	"image/png"
 	_ "image/png" // Register decoder
 	"os"
+	"sync/atomic"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -39,13 +40,15 @@ func getContactEmail() string {
 func ShowAboutDialog(window fyne.Window, app fyne.App) {
 	aboutWindow := app.NewWindow("About FyClip")
 	aboutWindow.Resize(fyne.NewSize(480, 620))
-	aboutWindow.SetFixedSize(true)
+	// Not fixed-size (U2): let it adapt to screen / text scaling.
 
-	// Load custom app icon
-	appIconResource, err := fyne.LoadResourceFromPath("internal/app/assets/icon.png")
-	if err != nil || appIconResource == nil {
-		appIconResource = theme.FyneLogo()
+	// Embedded app icon registered by the app layer; the previous
+	// relative-path load broke whenever cwd was not the repo (U8).
+	iconRes := appIconResource
+	if iconRes == nil {
+		iconRes = theme.FyneLogo()
 	}
+	appIconResource := iconRes
 	appIcon := widget.NewIcon(appIconResource)
 	appIcon.Resize(fyne.NewSize(80, 80))
 
@@ -143,7 +146,7 @@ func ShowAboutDialog(window fyne.Window, app fyne.App) {
 	copyrightLabel.Alignment = fyne.TextAlignCenter
 
 	// Technology stack with icons
-	techTitle := widget.NewLabel("🔧 Built With")
+	techTitle := widget.NewLabel("Built With")
 	techTitle.Alignment = fyne.TextAlignCenter
 	techTitle.TextStyle = fyne.TextStyle{Bold: true}
 
@@ -207,14 +210,65 @@ func ShowAboutDialog(window fyne.Window, app fyne.App) {
 	aboutWindow.Show()
 }
 
-// ShowNotification shows a temporary notification
+// notificationsEnabled gates OS-level notifications (config
+// EnableNotifications, wired in U8). Defaults to enabled.
+var notificationsEnabled atomic.Bool
+
+func init() {
+	notificationsEnabled.Store(true)
+}
+
+// SetNotificationsEnabled enables/disables OS notifications (U9).
+// In-app status-bar feedback is unaffected.
+func SetNotificationsEnabled(enabled bool) {
+	notificationsEnabled.Store(enabled)
+}
+
+// NotificationsEnabled reports the current OS-notification gate.
+func NotificationsEnabled() bool {
+	return notificationsEnabled.Load()
+}
+
+// statusMessageHook, when set (by MainWindow), receives foreground
+// feedback such as "Item pinned!" and shows it transiently in the
+// status bar instead of firing an OS notification for every click
+// (U9). Background events (update available, errors from the app
+// layer) still use OS notifications via SendNotification directly.
+var statusMessageHook func(string)
+
+// SetStatusMessageHook registers the in-app feedback sink.
+func SetStatusMessageHook(hook func(string)) {
+	statusMessageHook = hook
+}
+
+// ShowNotification shows transient feedback. With a status hook
+// registered (normal app operation) the message goes to the status
+// bar; otherwise it falls back to an OS notification, gated by
+// SetNotificationsEnabled.
 func ShowNotification(app fyne.App, message string) {
+	if statusMessageHook != nil {
+		statusMessageHook(message)
+		return
+	}
+	if !notificationsEnabled.Load() {
+		return
+	}
 	if app != nil {
 		app.SendNotification(&fyne.Notification{
 			Title:   "FyClip",
 			Content: message,
 		})
 	}
+}
+
+// appIconResource is the embedded application icon, registered by
+// the app layer (U8). The About dialog previously loaded it from a
+// relative filesystem path, which broke when installed.
+var appIconResource fyne.Resource
+
+// SetAppIconResource registers the embedded app icon for dialogs.
+func SetAppIconResource(res fyne.Resource) {
+	appIconResource = res
 }
 
 // ShowPopup displays a temporary popup message
@@ -314,10 +368,11 @@ func SaveImage(item clipboard.Item, filename, format string) error {
 func ShowFeaturesDialog(window fyne.Window, app fyne.App) {
 	featuresWindow := app.NewWindow("Features Guide")
 	featuresWindow.Resize(fyne.NewSize(550, 650))
-	featuresWindow.SetFixedSize(true)
+	// Not fixed-size (U2): the old fixed 550x650 dialog clipped on
+	// small screens / large text scaling.
 
 	// Title with styling
-	title := widget.NewLabel("📖 FyClip Features Guide")
+	title := widget.NewLabel("FyClip Features Guide")
 	title.Alignment = fyne.TextAlignCenter
 	title.TextStyle = fyne.TextStyle{Bold: true}
 
@@ -332,62 +387,62 @@ func ShowFeaturesDialog(window fyne.Window, app fyne.App) {
 	}{
 		{
 			icon:        theme.ContentCopyIcon(),
-			name:        "📋 Clipboard History",
+			name:        "Clipboard History",
 			description: "Automatically captures and stores all clipboard content (text, images, HTML, files). Access your history anytime from the main window or the Quick Panel (F1 while FyClip is focused, or from the system tray).",
 		},
 		{
 			icon:        theme.ConfirmIcon(),
-			name:        "📌 Pin/Unpin Items",
+			name:        "Pin/Unpin Items",
 			description: "Pin important items to keep them at the top of your history. Pinned items are never automatically cleared.",
 		},
 		{
 			icon:        theme.RadioButtonIcon(),
-			name:        "⭐ Favorites Filter",
+			name:        "Pinned Only Filter",
 			description: "Toggle between showing all items or only pinned favorites. Quickly access your most important clipboard entries.",
 		},
 		{
 			icon:        theme.MediaPauseIcon(),
-			name:        "⏸️ Pause Monitoring",
+			name:        "Pause Monitoring",
 			description: "Temporarily pause clipboard monitoring for 5 minutes (click Resume to resume immediately). Useful when copying sensitive information you don't want stored.",
 		},
 		{
 			icon:        theme.SearchIcon(),
-			name:        "🔍 Search",
+			name:        "Search",
 			description: "Search through your clipboard history by content. Quickly find specific items you copied earlier.",
 		},
 		{
 			icon:        theme.FileIcon(),
-			name:        "👁️ Preview Pane",
+			name:        "Preview Pane",
 			description: "View detailed preview of selected items. Supports text (with automatic JSON pretty-printing and code detection), images, HTML, and file information.",
 		},
 		{
 			icon:        theme.DocumentSaveIcon(),
-			name:        "💾 Export",
+			name:        "Export",
 			description: "Export selected items to files. Text items are saved as .txt files, images can be saved as PNG or JPEG.",
 		},
 		{
 			icon:        theme.DocumentCreateIcon(),
-			name:        "✂️ Snippets",
+			name:        "Snippets",
 			description: "Create and manage text snippets for quick insertion. Use abbreviations for faster access.\n\nTemplate Variables:\n• {{date}} - Current date (YYYY-MM-DD)\n• {{time}} - Current time (HH:MM:SS)\n• {{datetime}} - Full date and time\n• {{year}} - Current year\n• {{month}} - Current month (01-12)\n• {{day}} - Current day (01-31)\n• {{clipboard}} - Current clipboard content\n\nTo use: Click Snippets button in toolbar, select a snippet, and click Use to copy to clipboard.",
 		},
 		{
 			icon:        theme.SearchReplaceIcon(),
-			name:        "⚡ Quick Panel",
+			name:        "Quick Panel",
 			description: "Access clipboard history quickly: press F1 while FyClip is focused, or choose Quick Paste from the system tray. Use ↑/↓ to move and Enter to paste.",
 		},
 		{
 			icon:        theme.DeleteIcon(),
-			name:        "🗑️ Clear History",
+			name:        "Clear History",
 			description: "Clear all unpinned items from history. Pinned items are preserved for future use.",
 		},
 		{
 			icon:        theme.ViewRefreshIcon(),
-			name:        "🔄 Refresh",
+			name:        "Refresh",
 			description: "Manually refresh the clipboard history list. Useful if items aren't updating automatically.",
 		},
 		{
 			icon:        theme.DownloadIcon(),
-			name:        "⬆️ Auto Update",
+			name:        "Auto Update",
 			description: "Check for the latest release and, if one is available, download and install it from Help > Check for Updates in the menu bar. Terminal equivalents: 'fyclip --check-update' to check for updates and 'fyclip --update' to download and install the latest version.",
 		},
 	}

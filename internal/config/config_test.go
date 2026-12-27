@@ -27,8 +27,8 @@ func TestDefaultConfig(t *testing.T) {
 		t.Errorf("expected Theme to be 'system', got %s", cfg.Theme)
 	}
 	
-	if cfg.PauseDuration != 30*time.Second {
-		t.Errorf("expected PauseDuration to be 30s, got %v", cfg.PauseDuration)
+	if cfg.PauseDuration != 5*time.Minute {
+		t.Errorf("expected PauseDuration to be 5m, got %v", cfg.PauseDuration)
 	}
 	
 	if cfg.AutoSaveInterval != 5*time.Second {
@@ -386,7 +386,7 @@ func TestConfigManagerMigrate(t *testing.T) {
 	if cm.config.MonitoringInterval != 500*time.Millisecond {
 		t.Errorf("MonitoringInterval = %v, want 500ms", cm.config.MonitoringInterval)
 	}
-	if cm.config.PauseDuration != 30*time.Second {
+	if cm.config.PauseDuration != 5*time.Minute {
 		t.Errorf("PauseDuration = %v, want 30s", cm.config.PauseDuration)
 	}
 	if cm.config.AutoSaveInterval != 5*time.Second {

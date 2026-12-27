@@ -19,6 +19,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Tests CI Workflow**: New `Tests` workflow (`go vet`, build, `go test` under Xvfb, targeted race-detector runs) on pull requests to `production` — previously no checks ran for `production` PRs
 - **Documentation Updates**: README/CHANGELOG/`PERFORMANCE_SUGGESTIONS.md`/`IMPROVEMENT.md` brought in line with the merged fixes; in-app About/Features dialogs no longer advertise a global Ctrl+Shift+V hotkey (Quick Panel is F1-while-focused or tray) and single-source the app version from `internal/version`
 
+#### Audit follow-up — UI/UX & performance (IMPROVEMENT.md §3/§4, PR #117)
+- **Real Settings Dialog**: Theme, start-minimized, OS notifications, monitoring interval, pause duration and history limit — persisted to `config.json`, applied live, and now actually consumed at startup (`MaxHistoryItems` was previously ignored; `PauseDuration` default is now 5m, matching the old hardcoded button behavior)
+- **Undo for Deletions**: Delete, Clear History and bulk delete keep a 30-second trash buffer with a status-bar **Undo** button
+- **Quick Panel Type-to-Filter**: The panel is now a launcher — type to filter, ↑↓ navigate, Enter paste, Esc close; size clamped to the window; rows show relative time
+- **Richer History Rows**: Two-line rows with the item thumbnail (generated in the background), category, absolute date, size and copy count; empty/no-match states explain themselves
+- **Search Upgrades**: 150 ms debounce, inline result count, `Aa` options popover wiring case-sensitive/regex/fuzzy modes (previously engine-only), invalid regexes report an inline error
+- **Preview**: Plain-text rendering by default with a "Render rich text" toggle (JSON pretty-print/code banners are opt-in); file items gain **Open folder** and **Copy path** actions; snippet/preview copies route through the manager
+- **Toolbar Collapse**: One primary row (Copy, Pin, Delete, Pinned Only, Pause, Quick Panel, Select, More) with everything else in the More menu; toggle labels are stable (state shown by icon/importance); menu items show their shortcuts
+- **Window Memory**: Size and list/preview split offset persist across restarts; `StartMinimized` starts tray-only; narrow windows stack list over preview; About/Features dialogs are resizable; embedded app icon in About
+- **Status Bar Feedback**: Everyday actions report transiently in the status bar instead of firing OS notifications (gated by the new notifications setting for background events); status shows active filters, paused-remaining time and storage size
+- **Snippet Editor**: Multi-line content entry, Edit support, in-place list refresh (no more dialog recursion)
+- **Corrupt History Recovery**: An unreadable history file is quarantined to `clipboard_history.json.corrupt-<timestamp>` and the app starts empty instead of exiting
+- **Adaptive Monitoring**: Polling backs off from the base interval to 2 s while idle (instant reset on change) with `bytes.Equal` change detection before hashing; saves use shape-only validation and gzip BestSpeed; category detection uses precompiled regexes on a 4 KB sample
+- **Dead Code Removed**: `CheckMemoryPressure` (no callers; ran GC under the manager lock) and the `ItemPool` (objects never returned, fields left stale) are deleted
+
 ### Fixed
 - **Quick Paste Keyboard Handling**: Navigation keys no longer fall through to main list when quick paste popup is open
 - **Clipboard Image Limits**: Reject oversized image dimensions before thumbnail generation and preview decoding
@@ -30,6 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Regex Cache Limits**: Bound regex pattern length and cache growth
 - **Linux Packaging**: Correct hicolor icon paths and install only screenshots that exist in the source tree
 - **Build Version Metadata**: Pass version and build-time values through the correct Go linker variable names
+- **Tray Stale-Index Copy**: Tray recent items captured the filtered index at menu-build time, so a new copy arriving before the click pasted the wrong item; items are now resolved by ID at click time
+- **Quick Panel Arrow Navigation**: `Navigate` called `List.Select`, which fires `OnSelected` and pasted+closed the panel on the first arrow press
+- **Selection After Search**: Searching reset selection to -1, so Enter yielded "No item selected!"; selection is now preserved by item ID or falls back to the first match (Space no longer copies outside selection mode; `Ctrl+Enter` copies and hides)
+- **Reversed Date Range**: From-after-To now reports an error instead of silently swapping bounds
+- **Backup/Restore Freeze**: Exports/imports run off the UI thread with a progress dialog
 - **Audit Bug Fixes (IMPROVEMENT.md §2, PR #115)**: Pin/copy-count changes are now reliably persisted (dirty-flag generation tracking); `BulkDelete`/`DeleteMultiple` remove exactly the selected items in one pass instead of deleting through a stale index map; `GetItem`/`GetSelected` no longer mutate state under a read lock (data race, and scrolling counted as LRU use); case-sensitive and regex search now match against the original-case content; the Pause button actually resumes monitoring; the toolbar theme choice is detected correctly and persisted to `config.json`; image preview no longer overlays info text on the image; Unicode-unsafe byte truncation fixed in search and the Quick Panel
 - **Keyboard Focus**: Removed the 100ms focus-stealing goroutine and `FocusLost` self-refocus that swallowed characters typed into the Search entry; keyboard focus is restored explicitly after a list selection
 - **Date Filter Validation**: Malformed `YYYY-MM-DD` input now shows an error instead of silently clearing the filter; the Settings dialog offers the actual current history limit instead of defaulting to 1000

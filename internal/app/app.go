@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
@@ -70,9 +71,18 @@ func New() *App {
 	icon := a.loadIcon()
 	a.fyneApp.SetIcon(icon)
 
-	// Create main window
+	// Create main window, restoring the persisted size if any (U2).
 	a.window = a.fyneApp.NewWindow("FyClip - Clipboard Manager")
-	a.window.Resize(fyne.NewSize(900, 600))
+	winW, winH := 900, 600
+	if prefs := a.fyneApp.Preferences(); prefs != nil {
+		if w := prefs.Int("window_width"); w > 0 {
+			winW = w
+		}
+		if h := prefs.Int("window_height"); h > 0 {
+			winH = h
+		}
+	}
+	a.window.Resize(fyne.NewSize(float32(winW), float32(winH)))
 
 	// CRITICAL: Linux dock icon fix
 	a.window.SetIcon(icon)
@@ -94,18 +104,22 @@ func New() *App {
 		OnError: func(err error) {
 			log.Printf("Manager error: %v", err)
 			fyne.Do(func() {
-				a.fyneApp.SendNotification(&fyne.Notification{
-					Title:   "Error",
-					Content: err.Error(),
-				})
+				if a.notificationsEnabled() {
+					a.fyneApp.SendNotification(&fyne.Notification{
+						Title:   "Error",
+						Content: err.Error(),
+					})
+				}
 			})
 		},
 		OnInfo: func(message string) {
 			fyne.Do(func() {
-				a.fyneApp.SendNotification(&fyne.Notification{
-					Title:   "FyClip",
-					Content: message,
-				})
+				if a.notificationsEnabled() {
+					a.fyneApp.SendNotification(&fyne.Notification{
+						Title:   "FyClip",
+						Content: message,
+					})
+				}
 			})
 		},
 	})
@@ -115,8 +129,85 @@ func New() *App {
 		return nil
 	}
 
+	// Apply persisted config to the runtime (U8): previously
+	// MaxHistoryItems / MonitoringInterval / PauseDuration /
+	// EnableNotifications never reached the manager or monitor.
+	if a.configMgr != nil {
+		if cfg := a.configMgr.Get(); cfg != nil {
+			if cfg.MaxHistoryItems > 0 {
+				a.manager.SetMaxHistory(cfg.MaxHistoryItems)
+			}
+			if cfg.MonitoringInterval > 0 {
+				a.manager.SetMonitorInterval(cfg.MonitoringInterval)
+			}
+			if cfg.PauseDuration > 0 {
+				a.manager.SetPauseDuration(cfg.PauseDuration)
+			}
+			ui.SetNotificationsEnabled(cfg.EnableNotifications)
+		}
+	}
+	ui.SetAppIconResource(icon)
+
 	// Create main UI
 	a.mainUI = ui.NewMainWindow(a.window, a.fyneApp, a.manager)
+
+	// Restore persisted split offset (U2).
+	if prefs := a.fyneApp.Preferences(); prefs != nil {
+		if off := prefs.Float("split_offset"); off > 0 && off < 1 {
+			a.mainUI.SetSplitOffset(off)
+		}
+	}
+
+	// Settings wiring (U8): provider reads current config; applier
+	// validates, persists, and sets the notification gate live.
+	ui.SetSettingsProvider(func() (ui.SettingsValues, bool) {
+		if a.configMgr == nil {
+			return ui.SettingsValues{}, false
+		}
+		cfg := a.configMgr.Get()
+		if cfg == nil {
+			return ui.SettingsValues{}, false
+		}
+		themeName := "System"
+		switch strings.ToLower(cfg.Theme) {
+		case "dark":
+			themeName = "Dark"
+		case "light":
+			themeName = "Light"
+		}
+		return ui.SettingsValues{
+			Theme:                themeName,
+			StartMinimized:       cfg.StartMinimized,
+			EnableNotifications:  cfg.EnableNotifications,
+			MonitoringIntervalMS: int(cfg.MonitoringInterval / time.Millisecond),
+			PauseSeconds:         int(cfg.PauseDuration / time.Second),
+			MaxHistory:           cfg.MaxHistoryItems,
+		}, true
+	})
+	a.mainUI.SetSettingsHandler(func(vals ui.SettingsValues) error {
+		if a.configMgr == nil {
+			return fmt.Errorf("config manager unavailable")
+		}
+		current := a.configMgr.Get()
+		if current == nil {
+			return fmt.Errorf("config unavailable")
+		}
+		updated := *current
+		updated.Theme = strings.ToLower(vals.Theme)
+		updated.StartMinimized = vals.StartMinimized
+		updated.EnableNotifications = vals.EnableNotifications
+		updated.MonitoringInterval = time.Duration(vals.MonitoringIntervalMS) * time.Millisecond
+		updated.PauseDuration = time.Duration(vals.PauseSeconds) * time.Second
+		updated.MaxHistoryItems = vals.MaxHistory
+		if err := updated.Validate(); err != nil {
+			return err
+		}
+		if err := a.configMgr.Update(&updated); err != nil {
+			return err
+		}
+		ui.SetNotificationsEnabled(updated.EnableNotifications)
+		return nil
+	})
 
 	// Persist toolbar theme choices to config so they survive restart
 	// (B7: previously setTheme never wrote anywhere).
@@ -144,8 +235,19 @@ func New() *App {
 	})
 	a.tray.Setup()
 
-	// Hide window instead of exit
+	// Hide window instead of exit; also persist geometry (U2) so
+	// size/split are remembered across restarts.
 	a.window.SetCloseIntercept(func() {
+		if prefs := a.fyneApp.Preferences(); prefs != nil {
+			size := a.window.Canvas().Size()
+			if size.Width > 0 && size.Height > 0 {
+				prefs.SetInt("window_width", int(size.Width))
+				prefs.SetInt("window_height", int(size.Height))
+			}
+			if a.mainUI != nil {
+				prefs.SetFloat("split_offset", a.mainUI.SplitOffset())
+			}
+		}
 		a.window.Hide()
 	})
 
@@ -164,8 +266,29 @@ func (a *App) Run() error {
 		}
 	}()
 
+	if a.configMgr != nil {
+		if cfg := a.configMgr.Get(); cfg != nil && cfg.StartMinimized {
+			// Tray-only start: run the event loop without showing
+			// the window (U2; tray menu provides Show/Quit).
+			a.window.Hide()
+			a.fyneApp.Run()
+			return nil
+		}
+	}
+
 	a.window.ShowAndRun()
 	return nil
+}
+
+// notificationsEnabled reports the config notification gate (U9).
+func (a *App) notificationsEnabled() bool {
+	if a.configMgr == nil {
+		return true
+	}
+	if cfg := a.configMgr.Get(); cfg != nil {
+		return cfg.EnableNotifications
+	}
+	return true
 }
 
 // loadIcon loads the application icon (cross-platform safe)

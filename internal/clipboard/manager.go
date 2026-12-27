@@ -84,27 +84,31 @@ type Manager struct {
 	filterByDate    bool
 	lastCopied      time.Time
 	maxHistoryItems int
+	pauseDuration   time.Duration // default pause length (config, U8)
 
 	updateChan   chan struct{}
 	saveChan     chan struct{}
 	shutdownChan chan struct{}
 	running      bool
 
-	// Memory tracking
-	lastMemoryCheck     time.Time
-	memoryPressureLevel int            // 0=none, 1=moderate, 2=high, 3=critical
-	memorySamples       []memorySample // Track memory usage over time
+	// pinnedCount is maintained incrementally (and recomputed by
+	// buildIndexMaps) so GetStats is O(1) instead of rescanning history.
+	pinnedCount int
+
+	// lastDeleted holds items removed by the most recent
+	// Delete/ClearUnpinned/BulkDelete/DeleteMultiple so the UI can
+	// offer Undo (U9). Expires after undoWindow.
+	lastDeleted   []Item
+	lastDeletedAt time.Time
+
+	// thumbWG tracks background thumbnail generation goroutines so
+	// Shutdown can wait for them.
+	thumbWG sync.WaitGroup
 
 	// Callbacks
 	onUpdate func()
 	onError  func(error)
 	onInfo   func(string)
-}
-
-type memorySample struct {
-	timestamp time.Time
-	alloc     uint64
-	gcCycles  uint32
 }
 
 // Config holds manager configuration
@@ -150,7 +154,6 @@ func NewManager(cfg Config) (*Manager, error) {
 		running:               true,
 		maxHistoryItems:       MaxHistoryItems,
 		searchOptions:         DefaultSearchOptions(),
-		memorySamples:         make([]memorySample, 0, 10), // Keep last 10 samples
 		onUpdate:              cfg.OnUpdate,
 		onError:               cfg.OnError,
 		onInfo:                cfg.OnInfo,
@@ -164,9 +167,12 @@ func NewManager(cfg Config) (*Manager, error) {
 		}
 	}
 
-	// Load history
+	// Load history. A corrupt/unreadable history file must not brick
+	// the app (U12): quarantine it aside and start empty.
 	if err := m.loadHistory(); err != nil {
-		return nil, fmt.Errorf("failed to load history: %w", err)
+		if qerr := m.quarantineHistory(err); qerr != nil {
+			return nil, fmt.Errorf("failed to load history: %w", err)
+		}
 	}
 
 	// Start update dispatcher
@@ -193,6 +199,13 @@ func (m *Manager) loadHistory() error {
 		items[i].PrepareForSearch()
 	}
 
+	var thumbBackfill []string
+	for _, it := range items {
+		if it.Type == TypeImage && it.Thumbnail == "" && it.ImageData != "" {
+			thumbBackfill = append(thumbBackfill, it.ID)
+		}
+	}
+
 	m.mu.Lock()
 	m.history = items
 	m.buildIndexMaps()
@@ -202,14 +215,95 @@ func (m *Manager) loadHistory() error {
 	m.mu.Unlock()
 
 	m.updateFiltered()
+	// Thumbnail backfill happens off the startup path (P6/P12):
+	// Storage.Load no longer generates them synchronously.
+	for _, id := range thumbBackfill {
+		m.scheduleThumbnailByID(id)
+	}
 	return nil
+}
+
+// quarantineHistory renames a corrupt history file aside and resets
+// in-memory state to an empty history (U12). The original error is
+// reported via OnError so the user learns what happened; nothing is
+// silently discarded — the quarantined file stays on disk.
+func (m *Manager) quarantineHistory(loadErr error) error {
+	quarantined, err := m.storage.Quarantine()
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.history = nil
+	m.buildIndexMaps()
+	m.selectedIndex = -1
+	m.dirty = false
+	m.saveGen++
+	m.mu.Unlock()
+	m.updateFiltered()
+	if m.onError != nil {
+		m.onError(fmt.Errorf("history file was unreadable (%v); moved to %s and started with an empty history", loadErr, quarantined))
+	}
+	return nil
+}
+
+// scheduleThumbnailByID regenerates a missing thumbnail for the item
+// with the given ID in the background (P6). The monitor and startup
+// paths must never block on thumbnail generation.
+func (m *Manager) scheduleThumbnailByID(id string) {
+	m.mu.RLock()
+	imageData := ""
+	if idx, exists := m.idIndexMap[id]; exists && idx < len(m.history) {
+		imageData = m.history[idx].ImageData
+	}
+	m.mu.RUnlock()
+	if imageData == "" {
+		return
+	}
+	m.scheduleThumbnail(id, imageData)
+}
+
+// scheduleThumbnail generates (id, imageData)'s thumbnail in the
+// background and stores it back by ID, marking history dirty so the
+// debounced save persists it.
+func (m *Manager) scheduleThumbnail(id, imageData string) {
+	if id == "" || imageData == "" {
+		return
+	}
+	m.thumbWG.Add(1)
+	go func() {
+		defer m.thumbWG.Done()
+		select {
+		case <-m.ctx.Done():
+			return
+		default:
+		}
+		thumb := GenerateThumbnail(imageData)
+		if thumb == "" {
+			return
+		}
+		m.mu.Lock()
+		m.ensureIndicesUpToDate()
+		if pos, ok := m.idIndexMap[id]; ok && m.history[pos].Thumbnail == "" {
+			m.history[pos].Thumbnail = thumb
+			m.markDirtyLocked()
+			m.mu.Unlock()
+			m.queueSaveHistory()
+			m.triggerUpdate()
+			return
+		}
+		m.mu.Unlock()
+	}()
 }
 
 // buildIndexMaps rebuilds the hash and ID index maps from history
 func (m *Manager) buildIndexMaps() {
 	m.hashIndexMap = make(map[string]int, len(m.history))
 	m.idIndexMap = make(map[string]int, len(m.history))
+	m.pinnedCount = 0
 	for i, item := range m.history {
+		if item.Pinned {
+			m.pinnedCount++
+		}
 		// Create composite key with type for hash to handle same content different types
 		hashKey := item.Hash + ":" + strconv.Itoa(int(item.Type))
 		m.hashIndexMap[hashKey] = i
@@ -362,9 +456,11 @@ func (m *Manager) AddItem(item Item) AddItemResult {
 		movedDuplicate = true
 	}
 
-	// Add new item
-	newItem := GetFromPool()
-	*newItem = item
+	// Add new item. History is []Item values (not pointers), so the
+	// old sync.Pool dance — get a pooled pointer, copy it into the
+	// slice, never return the pooled object — only churned
+	// allocations (P11). Plain value copy instead.
+	newItem := item
 	newItem.ID = fmt.Sprintf("%d", time.Now().UnixNano())
 	if newItem.Timestamp.IsZero() {
 		newItem.Timestamp = time.Now()
@@ -377,9 +473,14 @@ func (m *Manager) AddItem(item Item) AddItemResult {
 	// first search does not lower-case the entire history (see SearchItem).
 	newItem.PrepareForSearch()
 
+	needThumbnail := newItem.Type == TypeImage && newItem.Thumbnail == "" && newItem.ImageData != ""
+
 	// Add to history
 	newIndex := len(m.history)
-	m.history = append(m.history, *newItem)
+	m.history = append(m.history, newItem)
+	if newItem.Pinned {
+		m.pinnedCount++
+	}
 
 	// Mark differential index update needed
 	m.modifiedIndices[newIndex] = true
@@ -388,6 +489,12 @@ func (m *Manager) AddItem(item Item) AddItemResult {
 	// Trim unpinned items
 	m.trimHistory()
 	m.lastCopied = time.Now()
+
+	if needThumbnail {
+		// Background generation: the capture path (monitor goroutine)
+		// must not block on image decode/resize (P6).
+		m.scheduleThumbnail(newItem.ID, newItem.ImageData)
+	}
 
 	return AddItemResult{
 		Added:          true,
@@ -403,6 +510,9 @@ func (m *Manager) removeAtIndex(idx int) {
 	}
 
 	item := m.history[idx]
+	if item.Pinned {
+		m.pinnedCount--
+	}
 
 	// Remove from index maps
 	hashKey := item.Hash + ":" + strconv.Itoa(int(item.Type))
@@ -412,9 +522,6 @@ func (m *Manager) removeAtIndex(idx int) {
 	// Remove from history
 	m.history = append(m.history[:idx], m.history[idx+1:]...)
 	m.markDirtyLocked()
-
-	// Return removed item to pool
-	ReturnToPool(&item)
 
 	// Mark all indices from the removal point onward as modified
 	// This is necessary because all subsequent indices shift by 1
@@ -494,6 +601,15 @@ func (m *Manager) updateFiltered() {
 // before releasing the lock, so readers never observe filtered
 // pointers into a history slice that has already shifted.
 func (m *Manager) updateFilteredLocked() {
+	// Remember the previously selected item by ID so a filter change
+	// keeps the user's place; if it vanished, fall back to the first
+	// match instead of leaving selection at -1 (U3: Enter right after
+	// searching used to yield "No item selected!").
+	prevSelectedID := ""
+	if m.selectedIndex >= 0 && m.selectedIndex < len(m.filtered) && m.filtered[m.selectedIndex] != nil {
+		prevSelectedID = m.filtered[m.selectedIndex].ID
+	}
+
 	query := m.searchQuery
 	searchOpts := m.searchOptions
 	sortByDate := m.sortByDate
@@ -566,6 +682,19 @@ func (m *Manager) updateFilteredLocked() {
 	}
 
 	m.selectedIndex = -1
+	if len(m.filtered) > 0 {
+		if prevSelectedID != "" {
+			for i, it := range m.filtered {
+				if it.ID == prevSelectedID {
+					m.selectedIndex = i
+					break
+				}
+			}
+		}
+		if m.selectedIndex < 0 {
+			m.selectedIndex = 0
+		}
+	}
 }
 
 func startOfDay(t time.Time) time.Time {
@@ -575,139 +704,6 @@ func startOfDay(t time.Time) time.Time {
 
 func endOfDay(t time.Time) time.Time {
 	return startOfDay(t).Add(24 * time.Hour).Add(-time.Nanosecond)
-}
-
-// CheckMemoryPressure checks memory usage and triggers cleanup if needed
-func (m *Manager) CheckMemoryPressure() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	now := time.Now()
-	// Check more frequently under pressure, less frequently when stable
-	checkInterval := 60 * time.Second
-	if m.memoryPressureLevel > 0 {
-		checkInterval = 20 * time.Second
-	}
-
-	if now.Sub(m.lastMemoryCheck) < checkInterval {
-		return
-	}
-	m.lastMemoryCheck = now
-
-	var memStats runtime.MemStats
-	runtime.ReadMemStats(&memStats)
-
-	// Add current sample to history
-	sample := memorySample{
-		timestamp: now,
-		alloc:     memStats.Alloc,
-		gcCycles:  memStats.NumGC,
-	}
-	m.memorySamples = append(m.memorySamples, sample)
-
-	// Keep only last 10 samples
-	if len(m.memorySamples) > 10 {
-		m.memorySamples = m.memorySamples[1:]
-	}
-
-	// Determine memory pressure level based on allocation and trends
-	newPressureLevel := m.calculateMemoryPressure(memStats)
-
-	// Act on pressure changes
-	if newPressureLevel != m.memoryPressureLevel {
-		m.handleMemoryPressureChange(newPressureLevel, memStats)
-		m.memoryPressureLevel = newPressureLevel
-	}
-}
-
-// calculateMemoryPressure determines the current memory pressure level
-func (m *Manager) calculateMemoryPressure(memStats runtime.MemStats) int {
-	allocMB := float64(memStats.Alloc) / (1024 * 1024)
-
-	// Base pressure on allocation size
-	var level int
-	switch {
-	case allocMB > 200: // Critical
-		level = 3
-	case allocMB > 150: // High
-		level = 2
-	case allocMB > 100: // Moderate
-		level = 1
-	default: // Normal
-		level = 0
-	}
-
-	// Increase pressure if GC is running frequently
-	if memStats.NumGC > 50 && len(m.memorySamples) > 1 {
-		// Check if allocations are consistently high
-		recentHigh := 0
-		for i := len(m.memorySamples) - 1; i >= 0 && i >= len(m.memorySamples)-3; i-- {
-			if float64(m.memorySamples[i].alloc)/(1024*1024) > 120 {
-				recentHigh++
-			}
-		}
-		if recentHigh >= 2 && level < 2 {
-			level++
-		}
-	}
-
-	return level
-}
-
-// handleMemoryPressureChange responds to memory pressure level changes
-func (m *Manager) handleMemoryPressureChange(newLevel int, memStats runtime.MemStats) {
-	allocMB := float64(memStats.Alloc) / (1024 * 1024)
-
-	switch newLevel {
-	case 0: // Normal - no action needed
-		if m.onInfo != nil {
-			m.onInfo(fmt.Sprintf("Memory usage normal: %.1f MB", allocMB))
-		}
-
-	case 1: // Moderate - light cleanup
-		oldMax := m.maxHistoryItems
-		m.maxHistoryItems = int(float64(m.maxHistoryItems) * 0.9)
-		if m.maxHistoryItems < 200 {
-			m.maxHistoryItems = 200
-		}
-		if m.maxHistoryItems < oldMax {
-			m.trimHistory()
-			if m.onInfo != nil {
-				m.onInfo(fmt.Sprintf("Light memory cleanup: reduced history from %d to %d (%.1f MB used)",
-					oldMax, m.maxHistoryItems, allocMB))
-			}
-		}
-
-	case 2: // High - moderate cleanup
-		oldMax := m.maxHistoryItems
-		m.maxHistoryItems = int(float64(m.maxHistoryItems) * 0.75)
-		if m.maxHistoryItems < 150 {
-			m.maxHistoryItems = 150
-		}
-		if m.maxHistoryItems < oldMax {
-			m.trimHistory()
-			runtime.GC() // Force garbage collection
-			if m.onInfo != nil {
-				m.onInfo(fmt.Sprintf("Memory pressure: reduced history from %d to %d (%.1f MB used)",
-					oldMax, m.maxHistoryItems, allocMB))
-			}
-		}
-
-	case 3: // Critical - aggressive cleanup
-		oldMax := m.maxHistoryItems
-		m.maxHistoryItems = int(float64(m.maxHistoryItems) * 0.5)
-		if m.maxHistoryItems < 100 {
-			m.maxHistoryItems = 100
-		}
-		if m.maxHistoryItems < oldMax {
-			m.trimHistory()
-			runtime.GC() // Force garbage collection
-			if m.onInfo != nil {
-				m.onInfo(fmt.Sprintf("Critical memory pressure: reduced history from %d to %d (%.1f MB used)",
-					oldMax, m.maxHistoryItems, allocMB))
-			}
-		}
-	}
 }
 
 // SetPinnedOnly controls whether only pinned items are shown.
@@ -777,6 +773,9 @@ func (m *Manager) SetDateFilter(from, to time.Time) {
 		m.dateFrom = time.Time{}
 		m.dateTo = time.Time{}
 	} else {
+		if !from.IsZero() && !to.IsZero() && from.After(to) {
+			from, to = to, from
+		}
 		m.filterByDate = true
 		m.dateFrom = from
 		m.dateTo = to
@@ -854,9 +853,60 @@ func (m *Manager) IsMonitoringPaused() bool {
 	return m.monitor.IsPaused()
 }
 
+// SetMonitorInterval updates the clipboard polling interval (U8
+// settings). Non-positive values are ignored.
+func (m *Manager) SetMonitorInterval(d time.Duration) {
+	if m.monitor != nil && d > 0 {
+		m.monitor.SetInterval(d)
+	}
+}
+
+// MonitorPausedRemaining returns how long monitoring stays paused
+// (0 when not paused), for the status bar / tray (U1/U10).
+func (m *Manager) MonitorPausedRemaining() time.Duration {
+	if m.monitor == nil {
+		return 0
+	}
+	return m.monitor.PausedRemaining()
+}
+
 // GetBackupManager returns the backup manager
 func (m *Manager) GetBackupManager() *BackupManager {
 	return m.backup
+}
+
+// SearchQuery returns the current search query (for empty-state text).
+func (m *Manager) SearchQuery() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.searchQuery
+}
+
+// SetPauseDuration sets the default pause length used by
+// PauseMonitoringDefault (wired from config PauseDuration, U8).
+func (m *Manager) SetPauseDuration(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	m.mu.Lock()
+	m.pauseDuration = d
+	m.mu.Unlock()
+}
+
+// GetPauseDuration returns the default pause length.
+func (m *Manager) GetPauseDuration() time.Duration {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.pauseDuration <= 0 {
+		return 5 * time.Minute
+	}
+	return m.pauseDuration
+}
+
+// PauseMonitoringDefault pauses capture for the configured default
+// duration (5 minutes unless set from config).
+func (m *Manager) PauseMonitoringDefault() {
+	m.PauseMonitoringFor(m.GetPauseDuration())
 }
 
 // SetSearch updates the search query
@@ -955,6 +1005,73 @@ func (m *Manager) Iter() iter.Seq[Item] {
 	return m.FilteredSeq
 }
 
+// GetFilteredN returns at most the first n filtered items (P7):
+// tray (5) and the quick panel (15) previously copied the entire
+// []Item history for a handful of rows.
+func (m *Manager) GetFilteredN(n int) []Item {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if n < 0 || n > len(m.filtered) {
+		n = len(m.filtered)
+	}
+	items := make([]Item, n)
+	for i := 0; i < n; i++ {
+		items[i] = *m.filtered[i]
+	}
+	return items
+}
+
+// GetItemByID returns a filtered item and its filtered index by ID,
+// resolving at call time so callers never act on a stale index (U10).
+func (m *Manager) GetItemByID(id string) (Item, int, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for i, it := range m.filtered {
+		if it.ID == id {
+			return *it, i, true
+		}
+	}
+	return Item{}, -1, false
+}
+
+// FilterSummary describes the currently active filters in one line
+// for the status bar (U10), or "" when nothing is filtering.
+func (m *Manager) FilterSummary() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var parts []string
+	if m.searchQuery != "" {
+		parts = append(parts, fmt.Sprintf("search %q", m.searchQuery))
+	}
+	if m.showPinnedOnly {
+		parts = append(parts, "pinned only")
+	}
+	if m.filterByDate {
+		parts = append(parts, "date filter")
+	}
+	if m.sortByDate {
+		parts = append(parts, "sorted by date")
+	}
+	joined := ""
+	for i, part := range parts {
+		if i > 0 {
+			joined += " · "
+		}
+		joined += part
+	}
+	return joined
+}
+
+// StorageSize returns the on-disk size of the encrypted history
+// file in bytes, or 0 when it cannot be stated (U10).
+func (m *Manager) StorageSize() int64 {
+	fi, err := os.Stat(m.storage.GetPath())
+	if err != nil {
+		return 0
+	}
+	return fi.Size()
+}
+
 // GetFilteredCount returns the count of filtered items
 func (m *Manager) GetFilteredCount() int {
 	m.mu.RLock()
@@ -1042,6 +1159,11 @@ func (m *Manager) TogglePin(index int) bool {
 	}
 
 	m.history[idx].Pinned = !m.history[idx].Pinned
+	if m.history[idx].Pinned {
+		m.pinnedCount++
+	} else {
+		m.pinnedCount--
+	}
 	m.markDirtyLocked()
 
 	m.mu.Unlock()
@@ -1090,6 +1212,8 @@ func (m *Manager) Delete(index int) error {
 		return fmt.Errorf("item not found")
 	}
 
+	m.lastDeleted = []Item{*targetItem}
+	m.lastDeletedAt = time.Now()
 	m.removeAtIndex(idx)
 
 	m.selectedIndex = -1
@@ -1106,10 +1230,17 @@ func (m *Manager) ClearUnpinned() {
 	m.mu.Lock()
 
 	var pinned []Item
+	var removed []Item
 	for _, item := range m.history {
 		if item.Pinned {
 			pinned = append(pinned, item)
+		} else {
+			removed = append(removed, item)
 		}
+	}
+	if len(removed) > 0 {
+		m.lastDeleted = removed
+		m.lastDeletedAt = time.Now()
 	}
 
 	m.history = pinned
@@ -1136,10 +1267,12 @@ func (m *Manager) deleteByIDsLocked(removeSet map[string]bool) int {
 	}
 
 	deleted := 0
+	var removed []Item
 	kept := m.history[:0]
 	for _, item := range m.history {
 		if removeSet[item.ID] && !item.Pinned {
 			deleted++
+			removed = append(removed, item)
 			continue
 		}
 		kept = append(kept, item)
@@ -1154,9 +1287,56 @@ func (m *Manager) deleteByIDsLocked(removeSet map[string]bool) int {
 	if deleted > 0 {
 		m.selectedIndex = -1
 		m.markDirtyLocked()
+		m.lastDeleted = removed
+		m.lastDeletedAt = time.Now()
 		m.buildIndexMaps()
 	}
 	return deleted
+}
+
+// undoWindow is how long a deletion stays undoable (U9).
+const undoWindow = 30 * time.Second
+
+// UndoDelete restores the items removed by the most recent
+// Delete/ClearUnpinned/BulkDelete/DeleteMultiple, if still within
+// undoWindow. Returns the number of items restored.
+func (m *Manager) UndoDelete() int {
+	m.mu.Lock()
+	if len(m.lastDeleted) == 0 || time.Since(m.lastDeletedAt) > undoWindow {
+		m.mu.Unlock()
+		return 0
+	}
+	m.ensureIndicesUpToDate()
+	restored := m.lastDeleted
+	m.lastDeleted = nil
+	m.lastDeletedAt = time.Time{}
+	count := 0
+	for _, item := range restored {
+		if _, exists := m.idIndexMap[item.ID]; exists {
+			continue
+		}
+		m.history = append(m.history, item)
+		count++
+	}
+	if count == 0 {
+		m.mu.Unlock()
+		return 0
+	}
+	m.trimHistory()
+	m.buildIndexMaps()
+	m.markDirtyLocked()
+	m.updateFilteredLocked()
+	m.mu.Unlock()
+	m.queueSaveHistory()
+	m.triggerUpdate()
+	return count
+}
+
+// HasUndoableDelete reports whether UndoDelete would restore anything.
+func (m *Manager) HasUndoableDelete() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return len(m.lastDeleted) > 0 && time.Since(m.lastDeletedAt) <= undoWindow
 }
 
 // BulkDelete removes multiple items by their IDs
@@ -1199,6 +1379,7 @@ func (m *Manager) BulkPin(ids []string) int {
 
 		if !m.history[idx].Pinned {
 			m.history[idx].Pinned = true
+			m.pinnedCount++
 			pinned++
 		}
 	}
@@ -1232,6 +1413,7 @@ func (m *Manager) BulkUnpin(ids []string) int {
 
 		if m.history[idx].Pinned {
 			m.history[idx].Pinned = false
+			m.pinnedCount--
 			unpinned++
 		}
 	}
@@ -1264,6 +1446,11 @@ func (m *Manager) BulkTogglePin(ids []string) int {
 		}
 
 		m.history[idx].Pinned = !m.history[idx].Pinned
+		if m.history[idx].Pinned {
+			m.pinnedCount++
+		} else {
+			m.pinnedCount--
+		}
 		toggled++
 	}
 
@@ -1324,6 +1511,22 @@ func (m *Manager) CopyToClipboardAsPlainText(index int) error {
 	return m.copyItemToClipboard(&item, false)
 }
 
+// CopyTextToClipboard writes raw text to the system clipboard with
+// programmatic-copy suppression, without adding a history item.
+// Used by the Snippets "Use" action, the preview fallback and
+// "Copy path" (U6) — previously those wrote via the Fyne clipboard
+// directly, bypassing suppression so the monitor re-captured them.
+func (m *Manager) CopyTextToClipboard(text string) error {
+	if len(text) > MaxClipboardTextSize {
+		return fmt.Errorf("content exceeds maximum size limit (%d bytes)", MaxClipboardTextSize)
+	}
+	if m.monitor != nil {
+		sum := sha256.Sum256([]byte(text))
+		m.monitor.SetProgrammaticHash(hex.EncodeToString(sum[:]))
+	}
+	return m.native.WriteText([]byte(text))
+}
+
 // validateClipboardContent validates content size limits for security
 func (m *Manager) validateClipboardContent(item *Item) error {
 	switch item.Type {
@@ -1354,10 +1557,17 @@ func (m *Manager) clipboardWriteHash(item *Item, _ bool) string {
 
 	switch item.Type {
 	case TypeText:
+		// Item.Hash is already SHA-256(Content) from capture time;
+		// reuse it instead of re-hashing up to 10 MB per copy (P10).
+		if item.Hash != "" {
+			return item.Hash
+		}
 		sum := sha256.Sum256([]byte(item.Content))
 		return hex.EncodeToString(sum[:])
 	case TypeHTML:
-		// Current HTML writes fall back to plain text, so track the plain-text hash.
+		if item.Hash != "" {
+			return item.Hash
+		}
 		sum := sha256.Sum256([]byte(item.Content))
 		return hex.EncodeToString(sum[:])
 	case TypeImage:
@@ -1403,59 +1613,33 @@ func (m *Manager) copyItemToClipboard(item *Item, asHTML bool) error {
 	m.lastCopied = time.Now()
 	m.mu.Unlock()
 
-	// Memory-safe clipboard operations
+	// Write the item's own strings directly (P10). This previously
+	// copied up to 50 MB, then "securely wiped" the copy with 3x
+	// crypto/rand passes + a zero pass — protecting only a transient
+	// duplicate while the original stayed in history anyway, at
+	// ~40 MB of memory traffic per 10 MB copy.
 	switch item.Type {
 	case TypeText:
-		// Create a copy of the content to avoid holding references to the original data
-		content := make([]byte, len(item.Content))
-		copy(content, item.Content)
-		defer wipeSensitiveData(content) // Securely wipe from memory after use
-
-		if err := m.native.WriteText(content); err != nil {
+		if err := m.native.WriteText([]byte(item.Content)); err != nil {
 			return err
 		}
 	case TypeHTML:
-		// If asHTML is true and we have HTML content, write as HTML
 		if asHTML && item.HasHTML() {
-			// Create secure copies of HTML content
-			htmlContent := make([]byte, len(item.HTMLContent))
-			copy(htmlContent, item.HTMLContent)
-			textContent := make([]byte, len(item.Content))
-			copy(textContent, item.Content)
-			defer func() {
-				wipeSensitiveData(htmlContent)
-				wipeSensitiveData(textContent)
-			}()
-
-			if err := m.native.WriteHTML(string(htmlContent), string(textContent)); err != nil {
+			if err := m.native.WriteHTML(item.HTMLContent, item.Content); err != nil {
 				return err
 			}
-		} else {
-			// Write plain text
-			content := make([]byte, len(item.Content))
-			copy(content, item.Content)
-			defer wipeSensitiveData(content)
-
-			if err := m.native.WriteText(content); err != nil {
-				return err
-			}
+		} else if err := m.native.WriteText([]byte(item.Content)); err != nil {
+			return err
 		}
 	case TypeImage:
-		// Decode and copy image data securely
-		imageData := make([]byte, len(item.ImageData))
-		copy(imageData, item.ImageData)
-		defer wipeSensitiveData(imageData)
-
-		if err := m.native.WriteImage(string(imageData)); err != nil {
+		if err := m.native.WriteImage(item.ImageData); err != nil {
 			return err
 		}
 	case TypeFile:
 		if item.FileInfo != nil {
-			// Validate file path before copying
 			if err := validateFilePath(item.FileInfo.Path); err != nil {
 				return fmt.Errorf("file path validation failed: %w", err)
 			}
-
 			if err := m.native.WriteFilePaths([]string{item.FileInfo.Path}); err != nil {
 				return err
 			}
@@ -1546,14 +1730,9 @@ func (m *Manager) GetStats() (total, pinned, filtered int, lastCopied time.Time)
 	defer m.mu.RUnlock()
 
 	total = len(m.history)
+	pinned = m.pinnedCount
 	filtered = len(m.filtered)
 	lastCopied = m.lastCopied
-
-	for _, item := range m.history {
-		if item.Pinned {
-			pinned++
-		}
-	}
 
 	return
 }
@@ -1674,6 +1853,7 @@ func (m *Manager) Shutdown() {
 	if m.cancel != nil {
 		m.cancel()
 	}
+	m.thumbWG.Wait()
 
 	// Stop the monitor
 	if m.monitor != nil {
@@ -1928,6 +2108,11 @@ func (m *Manager) TogglePinMultiple(indices []int) int {
 		}
 
 		m.history[histIdx].Pinned = !m.history[histIdx].Pinned
+		if m.history[histIdx].Pinned {
+			m.pinnedCount++
+		} else {
+			m.pinnedCount--
+		}
 		toggled++
 	}
 

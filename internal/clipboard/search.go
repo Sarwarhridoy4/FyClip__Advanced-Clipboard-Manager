@@ -81,7 +81,18 @@ func SearchItem(item *Item, query string, opts *SearchOptions) bool {
 	}
 
 	if opts.FuzzyEnabled {
-		return searchWithFuzzy(item.Content, query, opts.CaseSensitive)
+		if opts.CaseSensitive {
+			return searchWithFuzzy(item.Content, query, true)
+		}
+		// Case-insensitive fuzzy runs on the cached lowered content:
+		// previously it re-lowercased every item's full content per
+		// search, undoing the searchContent cache (P4).
+		lowered := item.SearchContent()
+		if lowered == "" {
+			item.PrepareForSearch()
+			lowered = item.SearchContent()
+		}
+		return searchWithFuzzyLowered(lowered, strings.ToLower(query))
 	}
 
 	// Default: substring search.
@@ -180,20 +191,41 @@ func validateRegexPattern(pattern string) error {
 	return nil
 }
 
-// searchWithFuzzy performs fuzzy matching (simple Levenshtein-based)
+// searchWithFuzzy performs fuzzy matching (subsequence-based).
+// content/query must already share the same case folding.
 func searchWithFuzzy(content, query string, caseSensitive bool) bool {
 	if !caseSensitive {
+		// Only reached for items without a lowered cache entry path;
+		// SearchItem's insensitive path uses searchWithFuzzyLowered.
 		content = strings.ToLower(content)
 		query = strings.ToLower(query)
 	}
+	return searchWithFuzzyLowered(content, query)
+}
 
-	// First try exact substring match
+// searchWithFuzzyLowered matches an already-case-folded query against
+// already-case-folded content (or original-case for sensitive mode).
+func searchWithFuzzyLowered(content, query string) bool {
 	if strings.Contains(content, query) {
 		return true
 	}
-
-	// Check if query is a subsequence of content (for typo tolerance)
 	return isSubsequence(query, content)
+}
+
+// ValidateSearchPattern reports whether pattern is usable as a regex
+// search: not over-long, no nested quantifiers, and compilable. The
+// UI calls this so an invalid pattern is surfaced as an error instead
+// of silently degrading to substring matches that look like
+// "no results" (U5).
+func ValidateSearchPattern(pattern string) error {
+	if len(pattern) > 1000 {
+		return fmt.Errorf("pattern too long (max 1000 bytes)")
+	}
+	if err := validateRegexPattern(pattern); err != nil {
+		return err
+	}
+	_, err := regexp.Compile(pattern)
+	return err
 }
 
 // isSubsequence checks if query is a subsequence of text
