@@ -21,12 +21,12 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/internal/clipboard"
+	"github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/internal/version"
 )
 
-const (
-	appVersion   = "2.7.0"
-	appCopyright = "© 2024-2026"
-)
+// appCopyright is displayed in the About dialog. The app version itself
+// is single-sourced from internal/version (see ShowAboutDialog).
+const appCopyright = "© 2024-2026"
 
 func getContactEmail() string {
 	if email := os.Getenv("FYCLIP_CONTACT_EMAIL"); email != "" {
@@ -60,7 +60,7 @@ func ShowAboutDialog(window fyne.Window, app fyne.App) {
 	tagline.TextStyle.Italic = true
 
 	// Version info
-	versionLabel := widget.NewLabel(fmt.Sprintf("Version %s", appVersion))
+	versionLabel := widget.NewLabel(fmt.Sprintf("Version %s", version.Version))
 	versionLabel.Alignment = fyne.TextAlignCenter
 	versionLabel.TextStyle = fyne.TextStyle{Bold: true}
 
@@ -88,7 +88,7 @@ func ShowAboutDialog(window fyne.Window, app fyne.App) {
 		{theme.FolderIcon(), "File Path History"},
 		{theme.ConfirmIcon(), "Encrypted Storage"},
 		{theme.DocumentCreateIcon(), "Snippets & Templates"},
-		{theme.SearchIcon(), "Global Hotkey Quick Panel"},
+		{theme.SearchIcon(), "Quick Panel (F1 / tray)"},
 	}
 
 	for _, item := range featureItems {
@@ -152,8 +152,8 @@ func ShowAboutDialog(window fyne.Window, app fyne.App) {
 		icon  fyne.Resource
 		text string
 	}{
-		{theme.FileTextIcon(), "Go 1.21+"},
-		{theme.FyneLogo(), "Fyne v2.7+"},
+		{theme.FileTextIcon(), "Go (see go.mod)"},
+		{theme.FyneLogo(), "Fyne v2"},
 		{theme.ConfirmIcon(), "AES-256-GCM Encryption"},
 	}
 
@@ -333,7 +333,7 @@ func ShowFeaturesDialog(window fyne.Window, app fyne.App) {
 		{
 			icon:        theme.ContentCopyIcon(),
 			name:        "📋 Clipboard History",
-			description: "Automatically captures and stores all clipboard content (text, images, HTML, files). Access your history anytime with the global hotkey.",
+			description: "Automatically captures and stores all clipboard content (text, images, HTML, files). Access your history anytime from the main window or the Quick Panel (F1 while FyClip is focused, or from the system tray).",
 		},
 		{
 			icon:        theme.ConfirmIcon(),
@@ -348,7 +348,7 @@ func ShowFeaturesDialog(window fyne.Window, app fyne.App) {
 		{
 			icon:        theme.MediaPauseIcon(),
 			name:        "⏸️ Pause Monitoring",
-			description: "Temporarily pause clipboard monitoring for 5 minutes. Useful when copying sensitive information you don't want stored.",
+			description: "Temporarily pause clipboard monitoring for 5 minutes (click Resume to resume immediately). Useful when copying sensitive information you don't want stored.",
 		},
 		{
 			icon:        theme.SearchIcon(),
@@ -358,7 +358,7 @@ func ShowFeaturesDialog(window fyne.Window, app fyne.App) {
 		{
 			icon:        theme.FileIcon(),
 			name:        "👁️ Preview Pane",
-			description: "View detailed preview of selected items. Supports text, images, HTML, and file information with syntax highlighting.",
+			description: "View detailed preview of selected items. Supports text (with automatic JSON pretty-printing and code detection), images, HTML, and file information.",
 		},
 		{
 			icon:        theme.DocumentSaveIcon(),
@@ -373,7 +373,7 @@ func ShowFeaturesDialog(window fyne.Window, app fyne.App) {
 		{
 			icon:        theme.SearchReplaceIcon(),
 			name:        "⚡ Quick Panel",
-			description: "Access clipboard history with a global hotkey (Ctrl+Shift+V). Paste items without switching windows.",
+			description: "Access clipboard history quickly: press F1 while FyClip is focused, or choose Quick Paste from the system tray. Use ↑/↓ to move and Enter to paste.",
 		},
 		{
 			icon:        theme.DeleteIcon(),
@@ -388,7 +388,7 @@ func ShowFeaturesDialog(window fyne.Window, app fyne.App) {
 		{
 			icon:        theme.DownloadIcon(),
 			name:        "⬆️ Auto Update",
-			description: "Check for and install application updates automatically. Access via Help > Check for Updates in the menu bar. You can also use terminal commands: 'fyclip --check-update' to check for updates and 'fyclip --update' to download and install the latest version.",
+			description: "Check for the latest release and, if one is available, download and install it from Help > Check for Updates in the menu bar. Terminal equivalents: 'fyclip --check-update' to check for updates and 'fyclip --update' to download and install the latest version.",
 		},
 	}
 

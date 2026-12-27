@@ -17,9 +17,16 @@
 > `BulkDelete`/`DeleteMultiple`, read-pure `GetItem`/`GetSelected` with LRU touched in `SetSelected`,
 > case-sensitive + regex search against original content, single shared `ForcedVariantTheme` with the
 > choice persisted to config, preview image/info overlap, UTF-8-safe truncation, settings/date-dialog
-> fixes), with regression tests and a `Tests` CI workflow. The §3 UI/UX redesign items (U1–U12) and the
-> larger §4 performance redesigns (P1 event-driven monitoring, P6/P8 storage/thumbnail pipeline) remain
-> open roadmap items — only their cheap, bug-adjacent subsets landed with the §2 fixes.
+> fixes), with regression tests and a `Tests` CI workflow.
+>
+> **Status update 2 — documentation pass (2026-12-27, PR #116 working branch):** README, CHANGELOG,
+> PERFORMANCE_SUGGESTIONS.md updated to match the merged code (hotkey = F1/tray, theme persisted,
+> config fields that are defined-but-unwired flagged, debounce/regex-cache descriptions corrected,
+> benchmark baseline labelled as such). Cheap copy-only subsets folded in: in-app About/Features dialogs
+> no longer claim a global Ctrl+Shift+V hotkey or syntax highlighting, and the About version is
+> single-sourced from `internal/version`. The §3 UI/UX redesign items (U1–U12) and the larger §4
+> performance redesigns (P1 event-driven monitoring, P6/P8 storage/thumbnail pipeline) remain open
+> roadmap items — only their cheap, bug-adjacent subsets landed with the §2 fixes.
 
 ---
 
