@@ -7,6 +7,12 @@ on:
   pull_request:
     branches: [ main, master ]
 
+# The release step creates a GitHub Release and uploads the .deb;
+# without contents:write the token is read-only and the upload
+# fails after retries (this broke the 2.6.0/2.7.0/2.8.0 tag builds).
+permissions:
+  contents: write
+
 jobs:
   build-deb:
     runs-on: ubuntu-latest
@@ -49,7 +55,7 @@ jobs:
         
     - name: Upload to GitHub Release
       if: startsWith(github.ref, 'refs/tags/v')
-      uses: softprops/action-gh-release@v1
+      uses: softprops/action-gh-release@v2
       with:
         files: dist/*.deb
         generate_release_notes: true
