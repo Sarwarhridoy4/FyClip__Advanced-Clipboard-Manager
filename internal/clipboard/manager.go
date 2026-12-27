@@ -68,6 +68,11 @@ type Manager struct {
 
 	// dirty indicates history has changed since the last successful save.
 	dirty bool
+	// saveGen is incremented on every change to history. saveHistoryNow
+	// snapshots it before saving and only clears dirty if no change
+	// happened while the save was in flight, so a concurrent mutation
+	// can never be silently dropped by a completed save (B3).
+	saveGen uint64
 
 	selectedIndex   int
 	searchQuery     string
@@ -182,9 +187,18 @@ func (m *Manager) loadHistory() error {
 		return err
 	}
 
+	// Pre-build the lower-cased search cache here, at load time, rather
+	// than lazily on the first keystroke (see SearchItem).
+	for i := range items {
+		items[i].PrepareForSearch()
+	}
+
 	m.mu.Lock()
 	m.history = items
 	m.buildIndexMaps()
+	// History now matches disk exactly.
+	m.dirty = false
+	m.saveGen++
 	m.mu.Unlock()
 
 	m.updateFiltered()
@@ -255,6 +269,15 @@ func (m *Manager) saveHistory() {
 	m.queueSaveHistory()
 }
 
+// markDirtyLocked records that history changed and must be persisted.
+// Caller must hold m.mu (write lock). Every mutator of history must call
+// this — a mutation that skips it can be silently dropped by
+// saveHistoryNow's dirty check (B3).
+func (m *Manager) markDirtyLocked() {
+	m.dirty = true
+	m.saveGen++
+}
+
 // saveHistoryNow writes a snapshot to storage immediately.
 func (m *Manager) saveHistoryNow() {
 	m.mu.RLock()
@@ -264,6 +287,7 @@ func (m *Manager) saveHistoryNow() {
 	}
 	items := make([]Item, len(m.history))
 	copy(items, m.history)
+	gen := m.saveGen
 	m.mu.RUnlock()
 
 	if err := m.storage.Save(items); err != nil {
@@ -273,8 +297,12 @@ func (m *Manager) saveHistoryNow() {
 		return
 	}
 
+	// Only clear dirty if nothing changed while the save was in flight;
+	// otherwise the newer change would never be persisted.
 	m.mu.Lock()
-	m.dirty = false
+	if m.saveGen == gen {
+		m.dirty = false
+	}
 	m.mu.Unlock()
 }
 
@@ -345,13 +373,17 @@ func (m *Manager) AddItem(item Item) AddItemResult {
 	// Auto-detect category based on content
 	newItem.AutoDetectCategory()
 
+	// Pre-build the lower-cased search cache at capture time so the
+	// first search does not lower-case the entire history (see SearchItem).
+	newItem.PrepareForSearch()
+
 	// Add to history
 	newIndex := len(m.history)
 	m.history = append(m.history, *newItem)
 
 	// Mark differential index update needed
 	m.modifiedIndices[newIndex] = true
-	m.dirty = true
+	m.markDirtyLocked()
 
 	// Trim unpinned items
 	m.trimHistory()
@@ -379,7 +411,7 @@ func (m *Manager) removeAtIndex(idx int) {
 
 	// Remove from history
 	m.history = append(m.history[:idx], m.history[idx+1:]...)
-	m.dirty = true
+	m.markDirtyLocked()
 
 	// Return removed item to pool
 	ReturnToPool(&item)
@@ -454,13 +486,29 @@ func (m *Manager) trimHistory() {
 func (m *Manager) updateFiltered() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.updateFilteredLocked()
+}
 
+// updateFilteredLocked rebuilds m.filtered. Caller must hold m.mu
+// (write lock). Bulk operations use it to rebuild the filtered view
+// before releasing the lock, so readers never observe filtered
+// pointers into a history slice that has already shifted.
+func (m *Manager) updateFilteredLocked() {
 	query := m.searchQuery
 	searchOpts := m.searchOptions
 	sortByDate := m.sortByDate
 	filterByDate := m.filterByDate
-	dateFrom := m.dateFrom
-	dateTo := m.dateTo
+
+	// Hoist day-boundary computation out of the per-item match closure.
+	var fromBound, toBound time.Time
+	if filterByDate {
+		if !m.dateFrom.IsZero() {
+			fromBound = startOfDay(m.dateFrom)
+		}
+		if !m.dateTo.IsZero() {
+			toBound = endOfDay(m.dateTo)
+		}
+	}
 
 	match := func(item *Item) bool {
 		if query != "" && !SearchItem(item, query, searchOpts) {
@@ -468,10 +516,10 @@ func (m *Manager) updateFiltered() {
 		}
 		if filterByDate {
 			itemDate := item.Timestamp
-			if !dateFrom.IsZero() && itemDate.Before(startOfDay(dateFrom)) {
+			if !fromBound.IsZero() && itemDate.Before(fromBound) {
 				return false
 			}
-			if !dateTo.IsZero() && itemDate.After(endOfDay(dateTo)) {
+			if !toBound.IsZero() && itemDate.After(toBound) {
 				return false
 			}
 		}
@@ -914,7 +962,14 @@ func (m *Manager) GetFilteredCount() int {
 	return len(m.filtered)
 }
 
-// GetItem returns an item by index (thread-safe)
+// GetItem returns an item by index (thread-safe).
+//
+// It deliberately does NOT update LastAccessed: a pure read must not
+// mutate shared state (doing so under RLock is a data race, and it made
+// merely rendering/scrolling a row count as "using" the item for LRU
+// eviction). LRU timestamps are updated on genuine use instead:
+// SetSelected (user picked the item) and CopyToClipboard via
+// incrementCopyCount. See B5 in IMPROVEMENT.md.
 func (m *Manager) GetItem(index int) (Item, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -923,16 +978,11 @@ func (m *Manager) GetItem(index int) (Item, bool) {
 		return Item{}, false
 	}
 
-	// Update last accessed time for LRU tracking
-	item := m.filtered[index]
-	if idx, exists := m.idIndexMap[item.ID]; exists {
-		m.history[idx].UpdateLastAccessed()
-	}
-
-	return *item, true
+	return *m.filtered[index], true
 }
 
-// GetSelected returns the currently selected item
+// GetSelected returns the currently selected item. Like GetItem, it is
+// a pure read and does not mutate LastAccessed (B5).
 func (m *Manager) GetSelected() (Item, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -941,13 +991,7 @@ func (m *Manager) GetSelected() (Item, bool) {
 		return Item{}, false
 	}
 
-	// Update last accessed time for LRU tracking
-	item := m.filtered[m.selectedIndex]
-	if idx, exists := m.idIndexMap[item.ID]; exists {
-		m.history[idx].UpdateLastAccessed()
-	}
-
-	return *item, true
+	return *m.filtered[m.selectedIndex], true
 }
 
 // GetSelectedIndex returns the selected index
@@ -957,11 +1001,23 @@ func (m *Manager) GetSelectedIndex() int {
 	return m.selectedIndex
 }
 
-// SetSelected sets the selected index
+// SetSelected sets the selected index and records the access time
+// used for LRU eviction. Selection is a genuine user action (click or
+// arrow key), unlike rendering a row, so this is the right place to
+// touch LastAccessed — under the write lock it already holds (B5).
 func (m *Manager) SetSelected(index int) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
+
 	m.selectedIndex = index
-	m.mu.Unlock()
+
+	if index < 0 || index >= len(m.filtered) {
+		return
+	}
+	m.ensureIndicesUpToDate()
+	if idx, exists := m.idIndexMap[m.filtered[index].ID]; exists {
+		m.history[idx].UpdateLastAccessed()
+	}
 }
 
 // TogglePin toggles the pin status of an item
@@ -986,6 +1042,7 @@ func (m *Manager) TogglePin(index int) bool {
 	}
 
 	m.history[idx].Pinned = !m.history[idx].Pinned
+	m.markDirtyLocked()
 
 	m.mu.Unlock()
 
@@ -1056,7 +1113,7 @@ func (m *Manager) ClearUnpinned() {
 	}
 
 	m.history = pinned
-	m.dirty = true
+	m.markDirtyLocked()
 	m.buildIndexMaps()
 	m.selectedIndex = -1
 	m.mu.Unlock()
@@ -1065,33 +1122,61 @@ func (m *Manager) ClearUnpinned() {
 	m.triggerUpdate()
 }
 
+// deleteByIDsLocked removes every unpinned item whose ID is in removeSet
+// in a single O(n) pass over history, then rebuilds the index maps once.
+//
+// Caller must hold m.mu (write lock).
+//
+// This replaces the previous loop of removeAtIndex calls, which was both
+// O(n·k) and incorrect: removeAtIndex shifts all following indices, so
+// the next idIndexMap lookup pointed at the wrong item (B4).
+func (m *Manager) deleteByIDsLocked(removeSet map[string]bool) int {
+	if len(removeSet) == 0 {
+		return 0
+	}
+
+	deleted := 0
+	kept := m.history[:0]
+	for _, item := range m.history {
+		if removeSet[item.ID] && !item.Pinned {
+			deleted++
+			continue
+		}
+		kept = append(kept, item)
+	}
+	// Clear the tail so removed items (potentially large strings) are
+	// not retained by the backing array beyond the new length.
+	for i := len(kept); i < len(m.history); i++ {
+		m.history[i] = Item{}
+	}
+	m.history = kept
+
+	if deleted > 0 {
+		m.selectedIndex = -1
+		m.markDirtyLocked()
+		m.buildIndexMaps()
+	}
+	return deleted
+}
+
 // BulkDelete removes multiple items by their IDs
 // Returns the count of successfully deleted items
 func (m *Manager) BulkDelete(ids []string) int {
-	m.mu.Lock()
-	deleted := 0
-
+	removeSet := make(map[string]bool, len(ids))
 	for _, id := range ids {
-		// O(1) lookup using idIndexMap
-		idx, exists := m.idIndexMap[id]
-		if !exists {
-			continue
-		}
-
-		// Skip pinned items
-		if m.history[idx].Pinned {
-			continue
-		}
-
-		m.removeAtIndex(idx)
-		deleted++
+		removeSet[id] = true
 	}
 
-	m.selectedIndex = -1
+	m.mu.Lock()
+	deleted := m.deleteByIDsLocked(removeSet)
+	if deleted > 0 {
+		// Rebuild filtered while still holding the lock so readers
+		// never see filtered pointers into the shifted history.
+		m.updateFilteredLocked()
+	}
 	m.mu.Unlock()
 
 	if deleted > 0 {
-		m.updateFiltered()
 		m.triggerUpdate()
 	}
 
@@ -1102,6 +1187,7 @@ func (m *Manager) BulkDelete(ids []string) int {
 // Returns the count of successfully pinned items
 func (m *Manager) BulkPin(ids []string) int {
 	m.mu.Lock()
+	m.ensureIndicesUpToDate()
 	pinned := 0
 
 	for _, id := range ids {
@@ -1117,6 +1203,9 @@ func (m *Manager) BulkPin(ids []string) int {
 		}
 	}
 
+	if pinned > 0 {
+		m.markDirtyLocked()
+	}
 	m.mu.Unlock()
 
 	if pinned > 0 {
@@ -1131,6 +1220,7 @@ func (m *Manager) BulkPin(ids []string) int {
 // Returns the count of successfully unpinned items
 func (m *Manager) BulkUnpin(ids []string) int {
 	m.mu.Lock()
+	m.ensureIndicesUpToDate()
 	unpinned := 0
 
 	for _, id := range ids {
@@ -1146,6 +1236,9 @@ func (m *Manager) BulkUnpin(ids []string) int {
 		}
 	}
 
+	if unpinned > 0 {
+		m.markDirtyLocked()
+	}
 	m.mu.Unlock()
 
 	if unpinned > 0 {
@@ -1160,6 +1253,7 @@ func (m *Manager) BulkUnpin(ids []string) int {
 // Returns the count of items that were toggled
 func (m *Manager) BulkTogglePin(ids []string) int {
 	m.mu.Lock()
+	m.ensureIndicesUpToDate()
 	toggled := 0
 
 	for _, id := range ids {
@@ -1173,6 +1267,9 @@ func (m *Manager) BulkTogglePin(ids []string) int {
 		toggled++
 	}
 
+	if toggled > 0 {
+		m.markDirtyLocked()
+	}
 	m.mu.Unlock()
 
 	if toggled > 0 {
@@ -1655,6 +1752,7 @@ func (m *Manager) incrementCopyCount(itemID string) {
 	if idx, exists := m.idIndexMap[itemID]; exists {
 		m.history[idx].CopyCount++
 		m.history[idx].UpdateLastAccessed() // Update LRU timestamp
+		m.markDirtyLocked()
 	}
 }
 
@@ -1758,29 +1856,18 @@ func (m *Manager) ShouldExcludeContent(content string, contentSize int, appName 
 // DeleteMultiple deletes multiple items by their indices in the filtered list
 // Returns the number of items successfully deleted
 func (m *Manager) DeleteMultiple(indices []int) int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	if len(indices) == 0 {
 		return 0
 	}
 
-	// Sort indices in reverse order to delete from end to start
-	// This prevents index shifting issues
-	sortedIndices := make([]int, len(indices))
-	copy(sortedIndices, indices)
-	for i := 0; i < len(sortedIndices)-1; i++ {
-		for j := i + 1; j < len(sortedIndices); j++ {
-			if sortedIndices[i] > sortedIndices[j] {
-				sortedIndices[i], sortedIndices[j] = sortedIndices[j], sortedIndices[i]
-			}
-		}
-	}
-
-	deleted := 0
-	seen := make(map[int]bool)
-	for _, idx := range sortedIndices {
-		// Skip duplicates
+	m.mu.Lock()
+	// Resolve filtered indices to item IDs first, then delete by ID in
+	// one pass. The previous implementation bubble-sorted the indices
+	// (O(n²)) and deleted one-by-one through a stale idIndexMap, which
+	// both wasted time and could delete the wrong items (B4).
+	removeSet := make(map[string]bool, len(indices))
+	seen := make(map[int]bool, len(indices))
+	for _, idx := range indices {
 		if seen[idx] {
 			continue
 		}
@@ -1794,21 +1881,18 @@ func (m *Manager) DeleteMultiple(indices []int) int {
 		if targetItem.Pinned {
 			continue
 		}
-
-		// O(1) lookup using idIndexMap
-		histIdx, exists := m.idIndexMap[targetItem.ID]
-		if !exists {
-			continue
-		}
-
-		m.removeAtIndex(histIdx)
-		deleted++
+		removeSet[targetItem.ID] = true
 	}
 
-	m.selectedIndex = -1
+	deleted := m.deleteByIDsLocked(removeSet)
+	if deleted > 0 {
+		m.updateFilteredLocked()
+	}
+	m.mu.Unlock()
 
 	if deleted > 0 {
 		m.queueSaveHistory()
+		m.triggerUpdate()
 	}
 
 	return deleted
@@ -1824,6 +1908,7 @@ func (m *Manager) TogglePinMultiple(indices []int) int {
 		return 0
 	}
 
+	m.ensureIndicesUpToDate()
 	toggled := 0
 	seen := make(map[int]bool)
 	for _, idx := range indices {
@@ -1847,6 +1932,7 @@ func (m *Manager) TogglePinMultiple(indices []int) int {
 	}
 
 	if toggled > 0 {
+		m.markDirtyLocked()
 		m.queueSaveHistory()
 	}
 

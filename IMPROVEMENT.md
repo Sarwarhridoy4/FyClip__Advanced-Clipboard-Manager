@@ -12,6 +12,15 @@
 > those. It covers (a) UI/UX, which that doc doesn't address, and (b) *new* performance issues found
 > after those fixes — including a few places where earlier "fixes" created or left behind problems (§3).
 
+> **Status update (2026-12-27):** the §2 correctness bugs **B1–B10 are fixed** (focus-stealer goroutine
+> removed, Pause/Resume toggle, dirty-flag generation tracking for pin/copy-count/bulk ops, one-pass
+> `BulkDelete`/`DeleteMultiple`, read-pure `GetItem`/`GetSelected` with LRU touched in `SetSelected`,
+> case-sensitive + regex search against original content, single shared `ForcedVariantTheme` with the
+> choice persisted to config, preview image/info overlap, UTF-8-safe truncation, settings/date-dialog
+> fixes), with regression tests and a `Tests` CI workflow. The §3 UI/UX redesign items (U1–U12) and the
+> larger §4 performance redesigns (P1 event-driven monitoring, P6/P8 storage/thumbnail pipeline) remain
+> open roadmap items — only their cheap, bug-adjacent subsets landed with the §2 fixes.
+
 ---
 
 ## 1. Executive summary

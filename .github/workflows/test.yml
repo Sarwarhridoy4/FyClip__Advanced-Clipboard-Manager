@@ -1,0 +1,45 @@
+name: Tests
+
+on:
+  pull_request:
+    branches: [production, main, master]
+  push:
+    branches: [production]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v4
+      with:
+        go-version: '1.26.1'
+
+    - name: Install build dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential xvfb libgl1-mesa-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libgl-dev libxxf86vm-dev libxkbcommon-dev libwayland-dev libxkbcommon-x11-dev libx11-dev libxext-dev libxrender-dev libxfixes-dev libxss-dev libxtst-dev libasound2-dev libpulse-dev
+
+    - name: Vet
+      run: go vet ./...
+
+    - name: Build
+      run: go build ./...
+
+    # xvfb provides the X display that the native-clipboard and Fyne
+    # test binaries expect on a headless runner.
+    - name: Test
+      run: xvfb-run -a go test ./...
+
+    # Regression guard for IMPROVEMENT.md B5 (reads must not mutate
+    # shared state): the concurrent-read test only proves anything
+    # under the race detector.
+    - name: Race-test bugfix regressions (clipboard)
+      run: xvfb-run -a go test -race -count=1 -run 'TestGetItemAndGetSelectedDoNotMutateLastAccessed|TestConcurrentReadsRaceFree|TestTogglePinPersistsAfterSave|TestBulkPinPersistsAfterSave|TestBulkDeleteRemovesExactlySelectedIDs' ./internal/clipboard/
+
+    - name: Race-test bugfix regressions (ui)
+      run: xvfb-run -a go test -race -count=1 -run 'TestToolbarOnPauseToggles|TestKeyHandlerFocusLostDoesNotStealFocus|TestThemeNameForTheme|TestQuickPanelTruncateUnicode|TestParseDateRange' ./internal/ui/

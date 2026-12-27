@@ -219,7 +219,9 @@ func TestConfigValidateWithDefaults(t *testing.T) {
 				Theme:               "",
 			},
 			expectedMaxHistory: 100,
-			expectedTheme:       "dark",
+			// Unset theme defaults to "system" (follow OS), matching
+			// DefaultConfig and ConfigManager.migrate.
+			expectedTheme: "system",
 		},
 		{
 			name: "fix invalid monitoring interval",

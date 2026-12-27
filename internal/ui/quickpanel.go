@@ -142,8 +142,11 @@ func (q *QuickPanel) selectItem(index int) {
 }
 
 func (q *QuickPanel) truncate(s string) string {
-	if len(s) > 80 {
-		return s[:77] + "..."
+	// Rune-based truncation (B9): byte-slicing could split a
+	// multi-byte UTF-8 sequence and render replacement characters.
+	runes := []rune(s)
+	if len(runes) > 80 {
+		return string(runes[:77]) + "..."
 	}
 	return s
 }

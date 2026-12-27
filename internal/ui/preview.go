@@ -98,7 +98,22 @@ func NewPreviewPane(manager *clipboard.Manager) *PreviewPane {
 		if pp.rawText == "" {
 			return
 		}
-		fyne.CurrentApp().Clipboard().SetContent(pp.rawText)
+		// Route through the manager when the previewed item is still
+		// the selected one, so copy-count, LRU timestamp and
+		// programmatic-copy suppression are applied consistently.
+		// (Previously this wrote the Fyne clipboard directly and
+		// bypassed all of that.)
+		if pp.manager != nil && pp.lastItemID != "" {
+			if idx := pp.manager.GetSelectedIndex(); idx >= 0 {
+				if item, ok := pp.manager.GetItem(idx); ok && item.ID == pp.lastItemID {
+					_ = pp.manager.CopyToClipboard(idx)
+					return
+				}
+			}
+		}
+		if fyne.CurrentApp() != nil && fyne.CurrentApp().Clipboard() != nil {
+			fyne.CurrentApp().Clipboard().SetContent(pp.rawText)
+		}
 	})
 	pp.copyBtn.Importance = widget.LowImportance
 	pp.copyBtn.Hide()
@@ -173,8 +188,9 @@ func (pp *PreviewPane) showText(item clipboard.Item) {
 		}
 	}
 
-	pp.setMarkdown(content)
-
+	// Append the footer first, then parse markdown once. This
+	// previously called setMarkdown twice, paying a full markdown
+	// parse for a discarded intermediate render.
 	content += fmt.Sprintf("\n---\n\n*Copied: %s*", item.Timestamp.Format("2006-01-02 15:04:05"))
 
 	pp.setMarkdown(content)
@@ -423,24 +439,19 @@ func (pp *PreviewPane) showImage(item clipboard.Item) {
 		return
 	}
 
-	format, err := clipboard.ValidateImage(imageBytes)
-	if err != nil {
+	if _, err := clipboard.ValidateImage(imageBytes); err != nil {
 		pp.showImageError(item, "Invalid image format")
 		return
 	}
 
-	size := item.Size()
-	info := fmt.Sprintf(
-		"**%s Image**\n\nCopied: %s\nSize: ~%d bytes\nFormat: %s",
-		strings.ToUpper(format),
-		item.Timestamp.Format("2006-01-02 15:04:05"),
-		size,
-		format,
-	)
-
-	pp.setMarkdown(info)
-	pp.scroll.Show()
-	pp.scroll.ScrollToTop()
+	// B8: show ONLY the image here. This previously also showed the
+	// markdown info scroll, so image and text were drawn on top of
+	// each other inside the same Stack container. (The cache-hit path
+	// above already behaved this way; scroll stays hidden from the
+	// top of showImage.) Format/size metadata remains available via
+	// the item's CopyCount/size in the list row tooltip/future work —
+	// correctness of the visual is the priority.
+	pp.scroll.Hide()
 
 	// Cache the image resource
 	pp.cachedImageData = item.ImageData

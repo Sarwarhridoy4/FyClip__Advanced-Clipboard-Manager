@@ -74,6 +74,7 @@ func (c *Config) ValidateWithDefaults() {
 	}
 
 	if c.Theme == "" {
-		c.Theme = "dark"
+		// Match DefaultConfig/migrate: unset theme means follow the OS.
+		c.Theme = "system"
 	}
 }
