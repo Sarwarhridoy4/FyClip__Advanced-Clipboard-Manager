@@ -34,7 +34,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Adaptive Monitoring**: Polling backs off from the base interval to 2 s while idle (instant reset on change) with `bytes.Equal` change detection before hashing; saves use shape-only validation and gzip BestSpeed; category detection uses precompiled regexes on a 4 KB sample
 - **Dead Code Removed**: `CheckMemoryPressure` (no callers; ran GC under the manager lock) and the `ItemPool` (objects never returned, fields left stale) are deleted
 
+#### Phase 3 — event-driven monitoring, global hotkey, blob storage (PR #118)
+- **Event-Driven Clipboard Monitoring**: clipboard changes are now detected by platform events where available — `wl-paste --watch` (Wayland), XFixes selection-owner events (X11), `WM_CLIPBOARDUPDATE` (Windows), NSPasteboard `changeCount` (macOS) — instead of polling reads. A 30 s safety tick guards against missed events; adaptive polling (300 ms → 2 s) remains as the fallback, and no clipboard reads happen while paused
+- **Global Hotkey Ctrl+Shift+V**: the Quick Panel now opens from any application (X11 grab, `RegisterHotKey`, or Carbon on macOS), toggleable in Settings (persisted). Best-effort: on a pure-Wayland session the grab may be unavailable, in which case F1-while-focused and the tray menu still work — the log says which happened
+- **Image Blob Storage**: image payloads moved out of the history JSON into content-addressed, encrypted blobs under `~/.fyclip/blobs/` (keyed by SHA-256). Unchanged images are never rewritten on save; unreferenced blobs are pruned automatically; backups still export self-contained inline images
+- **Streaming Saves**: history writes stream JSON → gzip → chunked AES-GCM → temp file → atomic rename (peak extra memory ≈ one 64 KiB chunk) instead of materialising the whole history several times over. The new `FCLIPENC` format still loads; pre-upgrade single-shot history files load via the legacy path and migrate on first save
+- **Row Context Menu & Double-Click Copy**: right-clicking a history row offers Copy, Pin/Unpin, Copy Path (files) and Delete; double-clicking copies the row
+- **Smaller Leftovers**: button tooltips, persisted search-mode options (Aa/regex/fuzzy), list/preview split now switches orientation live on resize, window geometry also saved on tray Quit, and `auto_save_interval` is finally wired (config + Settings, default 5 s) with flush-on-shutdown retained
+
 ### Fixed
+- **Double-Shutdown Panic**: tray Quit followed by app exit called `Manager.Shutdown` twice, closing the shutdown channel a second time (panic). Shutdown is now idempotent via `sync.Once`
 - **Quick Paste Keyboard Handling**: Navigation keys no longer fall through to main list when quick paste popup is open
 - **Clipboard Image Limits**: Reject oversized image dimensions before thumbnail generation and preview decoding
 - **Bounded Clipboard Reads**: Limit Linux clipboard subprocess output and reject oversized monitored text, image, and HTML payloads

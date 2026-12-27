@@ -126,7 +126,7 @@ fyclip --update
 |---------|-------------|
 | 🎨 **Theme Support** | Light, Dark, and System (follow OS) modes; your choice is saved to `config.json` and restored on restart |
 | 🎨 **Modern UI** | Dark theme with responsive design |
-| ⌨️ **Keyboard Navigation** | Arrow keys, Enter (copy), Delete, Escape, Space (selection mode), Home/End, F1 (Quick Panel, while FyClip is focused or via the tray), Ctrl+C/F/B/R/A, Ctrl+Enter (copy + hide) — shortcuts are shown in the menus |
+| ⌨️ **Keyboard Navigation** | Arrow keys, Enter (copy), Delete, Escape, Space (selection mode), Home/End, F1 (Quick Panel while focused), Ctrl+Shift+V (global Quick Panel hotkey from any app), Ctrl+C/F/B/R/A, Ctrl+Enter (copy + hide) — shortcuts are shown in the menus |
 | 🕒 **Relative Time** | List rows show recency and copy frequency |
 | 💾 **Persistent Storage** | History saved across sessions |
 
@@ -167,8 +167,8 @@ For the full security audit and remediation details (12 findings: 6 High, 6 Medi
 </div>
 
 <div align="center">
-  <img src="internal/app/assets/screenshots/quick_paste.png" alt="Quick Panel - press F1 while FyClip is focused, or use Quick Paste from the tray" width="800"/>
-  <p><em>Quick Panel - press F1 while FyClip is focused, or use Quick Paste from the tray</em></p>
+  <img src="internal/app/assets/screenshots/quick_paste.png" alt="Quick Panel - press Ctrl+Shift+V, F1 while FyClip is focused, or use Quick Paste from the tray" width="800"/>
+  <p><em>Quick Panel - press Ctrl+Shift+V, F1 while FyClip is focused, or use Quick Paste from the tray</em></p>
 </div>
 
 <div align="center">
@@ -412,6 +412,7 @@ fyne-cross darwin -arch=amd64
 | `Escape` | Exit selection mode |
 | `Home` / `End` | Move to the first / last item |
 | `F1` | Open the quick panel while FyClip is focused |
+| `Ctrl+Shift+V` | Open the quick panel from any application (global hotkey; may be unavailable on pure-Wayland sessions — F1/tray still work) |
 | `Ctrl+F` | Focus search |
 | `Ctrl+B` / `Ctrl+R` | Open backup / restore |
 | `Ctrl+A` | Select all visible items |
@@ -505,11 +506,11 @@ Settings and data are stored under:
 |-------|---------|----------------------|
 | `theme` | `"system"` (default, follow OS), `"dark"` or `"light"` — set from the toolbar Theme menu and persisted immediately | ✅ Yes, restored on startup |
 | `max_history_items` | Unpinned history retention limit (default 1000; Settings presets 100/500/1000) | ✅ Yes — persisted by Settings, applied at startup and live |
-| `monitoring_interval` | Base clipboard polling interval (default 500 ms); the monitor backs off adaptively up to 2 s while the clipboard is unchanged and resets instantly on change | ✅ Yes |
+| `monitoring_interval` | Base polling interval (default 500 ms) used as the fallback cadence and paused-state wakeup. Where supported, monitoring is event-driven instead (Wayland `wl-paste --watch`, X11 XFixes selection events, Windows `WM_CLIPBOARDUPDATE`, macOS pasteboard `changeCount`) with a 30 s safety tick; polling backs off adaptively to 2 s while idle | ✅ Yes |
 | `pause_duration` | How long the Pause button suspends capture (default 5m) | ✅ Yes |
 | `start_minimized` | Start tray-only without showing the window | ✅ Yes |
 | `enable_notifications` | Gate for OS notifications (background events such as errors/update notices). Everyday in-app feedback always shows in the status bar | ✅ Yes |
-| `auto_save_interval` | Defined and validated, but saves still use the fixed 250 ms debounce | ❌ Not yet |
+| `auto_save_interval` | Debounced-save delay (default 5 s, valid 1 s–5 m), wired since Phase 3; a clean quit always flushes pending saves | ✅ Yes |
 
 Encrypted history, snippets, and backups live alongside the config; see
 [`SECURITY_VULNERABILITIES.md`](./SECURITY_VULNERABILITIES.md) for how the storage key is handled.
@@ -617,7 +618,7 @@ fyclip/
 |--------------|-------------|
 | **Adaptive Clipboard Polling** | Base interval (config `monitoring_interval`, default 500ms) backs off to 2s while the clipboard is unchanged, resets instantly on change; unchanged payloads are detected with `bytes.Equal` before any hashing; no reads happen while paused |
 | **Debounced Updates** | UI updates are batched (200ms debounce); search input debounced 150ms in the entry |
-| **Coalesced Saves** | History persistence requests are serialized and debounced (250ms), generation-tracked so mid-save mutations are never lost |
+| **Streaming, Blob-Backed Saves** | Saves stream JSON → gzip → chunked encryption to disk (one 64 KiB chunk of peak extra memory), are debounced by `auto_save_interval` and generation-tracked so mid-save mutations are never lost; image payloads live once in `~/.fyclip/blobs/` by content hash instead of being re-marshalled every save |
 | **O(1) Lookups** | Hash maps for duplicate detection and item access |
 | **Differential Index Rebuilds** | Modified indices are refreshed selectively instead of full rebuilds on every change |
 | **Efficient Filtering** | The lower-cased search cache is built once at capture/load; case-insensitive search is a single `strings.Contains` over it, and date-filter day boundaries are computed once per filter pass |
@@ -634,7 +635,7 @@ fyclip/
 | **Selection Fast Path** | Selecting list items avoids redundant full-window refreshes |
 | **Duplicate Promotion** | Existing duplicates move to latest with notification |
 | **Dirty-flag Save Skip** | `saveHistoryNow` skips marshal/gzip/AES-encrypt/write when history unchanged since last save |
-| **gzip Buffer Pooling + BestSpeed** | `sync.Pool` reuses `*gzip.Writer`/`*gzip.Reader`; compression level is `BestSpeed` (base64 images barely compress) |
+| **gzip Buffer Pooling + BestSpeed** | `sync.Pool` reuses `*gzip.Writer`/`*gzip.Reader`; compression level is `BestSpeed` (histories are now mostly small text; images live in the blob store) |
 | **Light Save Validation** | Saves validate structure only (count/ID/type); full UTF-8 validation runs once at capture and at load, not on every debounced write |
 | **FilteredSeq** | Zero-copy iteration over filtered items without allocating a `[]Item` copy |
 
@@ -661,7 +662,7 @@ Notes:
 - `StorageSave` allocation dropped ~59% from gzip buffer pooling and the dirty-flag save skip.
 - `UpdateFilteredSearch` allocation rose slightly (0 → 255 B/op) from `sort.Slice`, but is O(n log n) instead of O(n²) for large histories.
 - Later fixes (search-cache pre-build, one-pass bulk delete, read-pure item access, adaptive
-  polling, bounded rendering, async thumbnails — see [`IMPROVEMENT.md`](./IMPROVEMENT.md)) are
+  polling (later replaced by event-driven watching where the platform supports it), bounded rendering, async thumbnails, blob storage + streaming saves (Phase 3) — see [`IMPROVEMENT.md`](./IMPROVEMENT.md)) are
   covered by regression tests in the `Tests` workflow; additional benchmarks
   (`BenchmarkSearchCaseInsensitive1000`, `…Fuzzy1000`, `BenchmarkBulkDelete1000`,
   `BenchmarkDisplayText80_10MB`, `BenchmarkAddItemAutoDetect`, `BenchmarkStorageLoad100`)
@@ -692,7 +693,7 @@ FyClip applies defense-in-depth across update, storage, clipboard, and UI paths.
 
 - Manager state is guarded by a `sync.RWMutex`; pure read paths (`GetItem`, `GetSelected`, `GetFilteredCount`, …) never mutate state under the read lock, while genuine use (selection, copy) updates LRU timestamps under the write lock
 - Bulk mutations rebuild the filtered view before releasing the lock, so readers never observe pointers into an already-shifted history slice
-- Channel-based, debounced communication for cross-goroutine UI updates (200ms) and saves (250ms); saves are generation-tracked so a mutation made during an in-flight save is never silently dropped
+- Channel-based, debounced communication for cross-goroutine UI updates (200ms) and saves (debounced by `auto_save_interval`, default 5s); saves are generation-tracked so a mutation made during an in-flight save is never silently dropped
 - Regression coverage: `go test -race` runs over the clipboard/UI bugfix tests in the `Tests` workflow
 
 ---
