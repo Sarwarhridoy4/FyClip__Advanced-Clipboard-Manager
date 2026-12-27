@@ -286,7 +286,7 @@ func (hl *HistoryList) updateItem(index int, obj fyne.CanvasObject) {
 
 	// Pin button: star when pinned so pinned grouping reads clearly (U4/U11)
 	if item.Pinned {
-		pinBtn.SetIcon(theme.FavoriteIcon())
+		pinBtn.SetIcon(theme.ConfirmIcon())
 	} else {
 		pinBtn.SetIcon(theme.RadioButtonIcon())
 	}

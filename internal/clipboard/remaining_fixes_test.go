@@ -18,7 +18,7 @@ import (
 
 func TestPinnedCountMaintainedIncrementally(t *testing.T) {
 	m := newBugfixTestManager(t)
-	ids := addTestContents(t, "one", "two", "three")
+	ids := addTestContents(t, m, "one", "two", "three")
 
 	stats := func() (total, pinned int) {
 		total, pinned, _, _ = m.GetStats()
@@ -62,7 +62,7 @@ func TestPinnedCountMaintainedIncrementally(t *testing.T) {
 
 func TestUndoDeleteRestoresBulkDelete(t *testing.T) {
 	m := newBugfixTestManager(t)
-	ids := addTestContents(t, "A", "B", "C", "D")
+	ids := addTestContents(t, m, "A", "B", "C", "D")
 
 	if n := m.BulkDelete([]string{ids["B"], ids["D"]}); n != 2 {
 		t.Fatalf("BulkDelete removed %d, want 2", n)
@@ -99,7 +99,7 @@ func TestUndoDeleteRestoresBulkDelete(t *testing.T) {
 
 func TestUndoDeleteRestoresClearUnpinned(t *testing.T) {
 	m := newBugfixTestManager(t)
-	ids := addTestContents(t, "keep", "gone1", "gone2")
+	ids := addTestContents(t, m, "keep", "gone1", "gone2")
 	m.BulkPin([]string{ids["keep"]})
 
 	m.ClearUnpinned()
@@ -120,7 +120,7 @@ func TestUndoDeleteRestoresClearUnpinned(t *testing.T) {
 
 func TestUndoDeleteExpires(t *testing.T) {
 	m := newBugfixTestManager(t)
-	addTestContents(t, "only")
+	addTestContents(t, m, "only")
 	m.Delete(0)
 
 	// Backdate the deletion beyond the undo window.
@@ -138,7 +138,7 @@ func TestUndoDeleteExpires(t *testing.T) {
 
 func TestSelectionRestoredOrFirstMatchAfterSearch(t *testing.T) {
 	m := newBugfixTestManager(t)
-	addTestContents(t, "alpha", "beta", "gamma")
+	addTestContents(t, m, "alpha", "beta", "gamma")
 
 	m.SetSearch("beta")
 	item, ok := m.GetSelected()
@@ -165,7 +165,7 @@ func TestSelectionRestoredOrFirstMatchAfterSearch(t *testing.T) {
 
 func TestGetFilteredNAndGetItemByID(t *testing.T) {
 	m := newBugfixTestManager(t)
-	ids := addTestContents(t, "n1", "n2", "n3", "n4", "n5")
+	ids := addTestContents(t, m, "n1", "n2", "n3", "n4", "n5")
 
 	if got := m.GetFilteredN(2); len(got) != 2 {
 		t.Fatalf("GetFilteredN(2) len=%d, want 2", len(got))

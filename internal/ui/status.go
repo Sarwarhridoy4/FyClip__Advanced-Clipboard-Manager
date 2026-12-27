@@ -37,7 +37,7 @@ func NewStatusBar(manager *clipboard.Manager) *StatusBar {
 		manager: manager,
 		label:   widget.NewLabel(""),
 	}
-	sb.undoBtn = widget.NewButtonWithIcon("Undo", theme.UndoIcon(), func() {
+	sb.undoBtn = widget.NewButtonWithIcon("Undo", theme.ViewRefreshIcon(), func() {
 		sb.hideUndo()
 		if sb.onUndo != nil {
 			sb.onUndo()

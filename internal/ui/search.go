@@ -176,9 +176,16 @@ func (sb *SearchBar) showOptions() {
 		regexChk,
 		fuzzyChk,
 	)
-	popup := widget.NewPopUp(container.NewPadded(content), sb.entry.Canvas())
+	if fyne.CurrentApp() == nil {
+		return
+	}
+	canvas := fyne.CurrentApp().Driver().CanvasForObject(sb.optsBtn)
+	if canvas == nil {
+		return
+	}
+	popup := widget.NewPopUp(container.NewPadded(content), canvas)
 	size := popup.MinSize()
-	pos := sb.optsBtn.Position().Add(sb.optsBtn.Canvas().Position())
+	pos := sb.optsBtn.Position()
 	popup.Resize(fyne.NewSize(size.Width+16, size.Height+16))
 	popup.ShowAtPosition(fyne.NewPos(pos.X, pos.Y+sb.optsBtn.Size().Height))
 }

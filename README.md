@@ -61,7 +61,7 @@ FyClip is built for people who copy a lot and want fast recall, reliable history
 
 - **Rich clipboard history** for text, images, HTML, and files
 - **Searchable clipboard history** with a clear-search control
-- **Pinned items, automatic categories (assigned at capture), and reusable snippets** for organization
+- **Pinned items, automatic categories shown in each row, and reusable snippets** for organization
 - **Encrypted local storage and backups** with safer clipboard write paths
 - **Cross-platform desktop integration** with tray controls, pause capture, and auto-update support
 
@@ -70,12 +70,12 @@ FyClip is built for people who copy a lot and want fast recall, reliable history
 | Area | Included |
 |------|----------|
 | **Capture** | Text, images, HTML, and file history |
-| **Search** | Case-insensitive substring search over the full history (regex/fuzzy/case-sensitive matching exists in the search engine), with a clear-search control |
-| **Organize** | Pinning, pinned-only view, automatic categories (assigned at capture; category display/filter UI is on the roadmap in [`IMPROVEMENT.md`](./IMPROVEMENT.md)), snippets |
-| **Actions** | Copy, export, bulk select, bulk delete, pin/unpin |
+| **Search** | Debounced search with result count; case-insensitive substring by default, with case-sensitive / regex / fuzzy modes in the `Aa` options popover (invalid regexes show an inline error) |
+| **Organize** | Pinning, pinned-only view, automatic categories shown per row (Links/Code/Images/Files/Text…), snippets with editor |
+| **Actions** | Copy, export, bulk select, bulk delete, pin/unpin, **Undo** for deletes/clear (status-bar button, 30 s window) |
 | **Date** | Sort by calendar date and filter by start/end dates |
 | **Security** | AES-256-GCM encrypted history, password-protected backups, clipboard and path validation, and update asset/hash verification |
-| **System** | Autostart, pause capture, system tray actions, GitHub-based auto updates |
+| **System** | Autostart, pause capture (configurable duration), start-minimized/tray-only mode, remembered window size & split, system tray actions, GitHub-based auto updates, full Settings dialog bound to `config.json` |
 
 ### Auto Update Feature
 
@@ -126,7 +126,7 @@ fyclip --update
 |---------|-------------|
 | 🎨 **Theme Support** | Light, Dark, and System (follow OS) modes; your choice is saved to `config.json` and restored on restart |
 | 🎨 **Modern UI** | Dark theme with responsive design |
-| ⌨️ **Keyboard Navigation** | Arrow keys, Enter, Delete, Escape, Space, Home/End, F1 (Quick Panel, while FyClip is focused or via the tray), Ctrl+C/F/B/R/A |
+| ⌨️ **Keyboard Navigation** | Arrow keys, Enter (copy), Delete, Escape, Space (selection mode), Home/End, F1 (Quick Panel, while FyClip is focused or via the tray), Ctrl+C/F/B/R/A, Ctrl+Enter (copy + hide) — shortcuts are shown in the menus |
 | 🕒 **Relative Time** | List rows show recency and copy frequency |
 | 💾 **Persistent Storage** | History saved across sessions |
 
@@ -139,7 +139,7 @@ fyclip --update
 | ⚡ **O(1) Lookups** | Hash map-based duplicate detection |
 | 🕒 **LRU History Retention** | Eviction uses last selection/copy time (merely rendering a row does not count as use) |
 | 🔒 **Thread-Safe** | `sync.RWMutex`-guarded manager state; read paths are pure (no mutation under the read lock) |
-| 🖼️ **Image Thumbnails** | 150×150px thumbnails generated at capture/load and stored with each image item (thumbnail rendering in the list is on the roadmap in [`IMPROVEMENT.md`](./IMPROVEMENT.md)) |
+| 🖼️ **Image Thumbnails** | 150×150px thumbnails generated in the background at capture/load (never blocking the monitor or startup) and shown in list rows |
 | 📦 **Compression** | Gzip compression before encryption for smaller storage |
 | 💾 **Memory Optimized** | Differential indexing, object reuse, and reduced clipboard write copies |
 
@@ -150,7 +150,7 @@ fyclip --update
 | 🔒 **Encrypted Storage** | CWE-522 | Clipboard history is encrypted at rest with AES-256-GCM |
 | 🔐 **PBKDF2 Key Derivation** | CWE-916 | Storage and backup keys are derived with 100,000 iterations |
 | ☁️ **Encrypted Backup** | CWE-916 | Password-protected backup and restore with per-backup salting |
-| 🧼 **Memory-Safer Writes** | — | Programmatic copy hashing and temporary buffer wiping where practical |
+| 🧼 **Memory-Safer Writes** | — | Programmatic copies write the item's own data directly (no transient copies) with hash-based monitor suppression |
 | 🚫 **Validation Guards** | CWE-20/CWE-697 | Clipboard size limits plus file-path and command validation |
 | 🔍 **Security Hardening** | Multiple | Path validation, command allowlisting, ReDoS protection, UTF-8 sanitization, display sanitization, and integrity checks across update, storage, clipboard, and UI paths |
 | 🔄 **Update Integrity** | CWE-494/CWE-377/CWE-601/CWE-400/CWE-409/CWE-22 | SHA-256 digest verification, private temp downloads, GitHub host-restricted redirects, size caps, and ZIP Slip prevention |
@@ -407,7 +407,8 @@ fyne-cross darwin -arch=amd64
 | `↑` / `↓` | Move through the history list |
 | `Enter` or `Ctrl+C` | Copy the selected item |
 | `Delete` | Delete the selected item |
-| `Space` | Copy the selected item; toggle selection in selection mode |
+| `Space` | Toggle selection of the current item in selection mode |
+| `Ctrl+Enter` | Copy the selected item and hide the window |
 | `Escape` | Exit selection mode |
 | `Home` / `End` | Move to the first / last item |
 | `F1` | Open the quick panel while FyClip is focused |
@@ -426,13 +427,15 @@ Use the toolbar's **Select** button to enter selection mode, then click items to
 3. **Pinned Filter**: Click "Pinned Only" to show pinned items only
 4. **Preview**: Select an item to see full content (JSON pretty-printed automatically)
 5. **Export**: Click "Export" to save selected text or image
-6. **Pause Monitoring**: Click **Pause** to stop capturing for 5 minutes; click **Resume** to resume immediately
+6. **Pause Monitoring**: Click **Pause** to stop capturing for the configured duration (default 5 minutes, see Settings); click **Resume** to resume immediately. The status bar shows the remaining pause time
 7. **History Limit**: Configure max unpinned history via toolbar settings
 8. **Clear History**: Remove all unpinned items
-9. **System Tray**: Show FyClip, open quick paste, configure autostart, or access recent items (where supported)
+9. **System Tray**: Show FyClip, open quick paste, configure autostart, or access recent items (resolved by item ID at click time, where supported)
+18. **Undo**: After Delete/Clear/bulk-delete, click **Undo** in the status bar (within 30 seconds) to restore the removed items
+19. **Settings**: Theme, start-minimized, notifications, monitoring interval, pause duration and history limit — all persisted to `config.json` and applied live
 10. **Snippets**: Create and manage text templates
 11. **Backup**: Create encrypted backups of your history
-12. **Categories**: Content is auto-categorized at capture (Links, Code, Contacts, Images, Files, Text); category display/filter UI is on the roadmap (see [`IMPROVEMENT.md`](./IMPROVEMENT.md))
+12. **Categories**: Content is auto-categorized at capture (Links, Code, Contacts, Images, Files, Text) and shown in each row's meta line
 13. **Date tools**: Sort by date or filter with start and end dates in `YYYY-MM-DD` format
 14. **Theme**: Switch between Light, Dark, and System (follow OS) themes — the choice is saved and restored on restart
 15. **Bulk Operations**: Multi-select items for batch actions
@@ -501,8 +504,12 @@ Settings and data are stored under:
 | Field | Meaning | Wired up at runtime? |
 |-------|---------|----------------------|
 | `theme` | `"system"` (default, follow OS), `"dark"` or `"light"` — set from the toolbar Theme menu and persisted immediately | ✅ Yes, restored on startup |
-| `max_history_items` | Unpinned history retention limit (default 1000; the Settings dialog presets are 100/500/1000) | ⚠️ Applied in-session via Settings → Save; persisting it to `config.json` on exit is on the roadmap (see [`IMPROVEMENT.md`](./IMPROVEMENT.md)) |
-| `monitoring_interval`, `pause_duration`, `auto_save_interval`, `start_minimized`, `enable_notifications` | Defined and validated in `internal/config`, but not yet consumed by the monitor/app — the monitor currently polls at a fixed 300 ms (750 ms on GNOME Wayland) | ❌ Not yet (roadmap in [`IMPROVEMENT.md`](./IMPROVEMENT.md)) |
+| `max_history_items` | Unpinned history retention limit (default 1000; Settings presets 100/500/1000) | ✅ Yes — persisted by Settings, applied at startup and live |
+| `monitoring_interval` | Base clipboard polling interval (default 500 ms); the monitor backs off adaptively up to 2 s while the clipboard is unchanged and resets instantly on change | ✅ Yes |
+| `pause_duration` | How long the Pause button suspends capture (default 5m) | ✅ Yes |
+| `start_minimized` | Start tray-only without showing the window | ✅ Yes |
+| `enable_notifications` | Gate for OS notifications (background events such as errors/update notices). Everyday in-app feedback always shows in the status bar | ✅ Yes |
+| `auto_save_interval` | Defined and validated, but saves still use the fixed 250 ms debounce | ❌ Not yet |
 
 Encrypted history, snippets, and backups live alongside the config; see
 [`SECURITY_VULNERABILITIES.md`](./SECURITY_VULNERABILITIES.md) for how the storage key is handled.
@@ -608,12 +615,14 @@ fyclip/
 
 | Optimization | Description |
 |--------------|-------------|
-| **Debounced Updates** | UI updates are batched (200ms debounce) |
-| **Coalesced Saves** | History persistence requests are serialized and debounced (250ms) |
+| **Adaptive Clipboard Polling** | Base interval (config `monitoring_interval`, default 500ms) backs off to 2s while the clipboard is unchanged, resets instantly on change; unchanged payloads are detected with `bytes.Equal` before any hashing; no reads happen while paused |
+| **Debounced Updates** | UI updates are batched (200ms debounce); search input debounced 150ms in the entry |
+| **Coalesced Saves** | History persistence requests are serialized and debounced (250ms), generation-tracked so mid-save mutations are never lost |
 | **O(1) Lookups** | Hash maps for duplicate detection and item access |
 | **Differential Index Rebuilds** | Modified indices are refreshed selectively instead of full rebuilds on every change |
 | **Efficient Filtering** | The lower-cased search cache is built once at capture/load; case-insensitive search is a single `strings.Contains` over it, and date-filter day boundaries are computed once per filter pass |
-| **Object Pool** | `sync.Pool` for Item reuse to reduce GC pressure |
+| **Bounded Rendering** | `DisplayText(80)` stops after 80 emitted runes (no full-content scans per row); preview detection samples ≤16KB and rendering caps at 512KB |
+| **Async Thumbnails** | Thumbnail decode/resize runs in background goroutines (capture + load backfill); the monitor loop and startup never block on it |
 | **Regex Cache** | Compiled regex patterns cached for faster repeated searches (oldest entry evicted at 128 entries); matching runs against the original-case content, outside the cache lock |
 | **Fuzzy Search** | Optimized subsequence matching with reduced allocations |
 | **One-Pass Bulk Delete** | `BulkDelete`/`DeleteMultiple` filter history in a single O(n) pass and rebuild indexes once (previously O(n·k) through a stale index map) |
@@ -625,7 +634,8 @@ fyclip/
 | **Selection Fast Path** | Selecting list items avoids redundant full-window refreshes |
 | **Duplicate Promotion** | Existing duplicates move to latest with notification |
 | **Dirty-flag Save Skip** | `saveHistoryNow` skips marshal/gzip/AES-encrypt/write when history unchanged since last save |
-| **gzip Buffer Pooling** | `sync.Pool` reuses `*gzip.Writer`/`*gzip.Reader` across save/load cycles (~59% less allocation in StorageSave) |
+| **gzip Buffer Pooling + BestSpeed** | `sync.Pool` reuses `*gzip.Writer`/`*gzip.Reader`; compression level is `BestSpeed` (base64 images barely compress) |
+| **Light Save Validation** | Saves validate structure only (count/ID/type); full UTF-8 validation runs once at capture and at load, not on every debounced write |
 | **FilteredSeq** | Zero-copy iteration over filtered items without allocating a `[]Item` copy |
 
 #### Benchmark Results
@@ -650,9 +660,12 @@ Notes:
 - `AddItem` improved ~5x from `trimHistory` using `sort.Slice` + descending-index batch removal.
 - `StorageSave` allocation dropped ~59% from gzip buffer pooling and the dirty-flag save skip.
 - `UpdateFilteredSearch` allocation rose slightly (0 → 255 B/op) from `sort.Slice`, but is O(n log n) instead of O(n²) for large histories.
-- Later fixes (search-cache pre-build, one-pass bulk delete, read-pure item access — see
-  [`IMPROVEMENT.md`](./IMPROVEMENT.md)) are covered by regression tests in the `Tests` workflow but have
-  no recorded benchmark delta yet; run the command above to measure on your hardware.
+- Later fixes (search-cache pre-build, one-pass bulk delete, read-pure item access, adaptive
+  polling, bounded rendering, async thumbnails — see [`IMPROVEMENT.md`](./IMPROVEMENT.md)) are
+  covered by regression tests in the `Tests` workflow; additional benchmarks
+  (`BenchmarkSearchCaseInsensitive1000`, `…Fuzzy1000`, `BenchmarkBulkDelete1000`,
+  `BenchmarkDisplayText80_10MB`, `BenchmarkAddItemAutoDetect`, `BenchmarkStorageLoad100`)
+  were added alongside them — run `go test -bench . -benchmem ./internal/clipboard` to measure.
 
 ### Security
 

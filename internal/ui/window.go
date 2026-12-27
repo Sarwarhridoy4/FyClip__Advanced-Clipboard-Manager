@@ -165,7 +165,7 @@ func (mw *MainWindow) SetSplitOffset(offset float64) {
 // SplitOffset returns the current list/preview split offset (U2).
 func (mw *MainWindow) SplitOffset() float64 {
 	if mw.split != nil {
-		return mw.split.Offset()
+		return mw.split.Offset
 	}
 	return mw.splitOffset
 }

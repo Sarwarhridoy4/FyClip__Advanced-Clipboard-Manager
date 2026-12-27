@@ -118,7 +118,7 @@ func NewToolbar(window fyne.Window, app fyne.App, manager *clipboard.Manager, li
 // labels truncated at the default window size.
 func (t *Toolbar) Build() fyne.CanvasObject {
 	copyBtn := widget.NewButtonWithIcon("Copy", theme.ContentCopyIcon(), t.onCopy)
-	pinBtn := widget.NewButtonWithIcon("Pin", theme.FavoriteIcon(), t.onPin)
+	pinBtn := widget.NewButtonWithIcon("Pin", theme.ConfirmIcon(), t.onPin)
 	deleteBtn := widget.NewButtonWithIcon("Delete", theme.DeleteIcon(), t.onDelete)
 	t.favoritesBtn = widget.NewButtonWithIcon("Pinned Only", theme.RadioButtonIcon(), t.onFavorites)
 	t.pauseBtn = widget.NewButtonWithIcon("Pause", theme.MediaPauseIcon(), t.onPause)
@@ -138,7 +138,7 @@ func (t *Toolbar) Build() fyne.CanvasObject {
 
 	t.bulkSelectAll = widget.NewButtonWithIcon("All", theme.MenuIcon(), t.onSelectAll)
 	t.bulkClearSel = widget.NewButtonWithIcon("None", theme.CancelIcon(), t.onClearSelection)
-	t.bulkPinBtn = widget.NewButtonWithIcon("Pin", theme.FavoriteIcon(), t.onBulkPin)
+	t.bulkPinBtn = widget.NewButtonWithIcon("Pin", theme.ConfirmIcon(), t.onBulkPin)
 	t.bulkUnpinBtn = widget.NewButtonWithIcon("Unpin", theme.RadioButtonIcon(), t.onBulkUnpin)
 	t.bulkDeleteBtn = widget.NewButtonWithIcon("Delete", theme.DeleteIcon(), t.onBulkDelete)
 	t.bulkSelectAll.Hide()
@@ -210,7 +210,7 @@ func (t *Toolbar) refreshToggleLabels() {
 		// not by relabelling the button and reflowing the toolbar.
 		t.favoritesBtn.SetText("Pinned Only")
 		if t.manager.IsPinnedOnly() {
-			t.favoritesBtn.SetIcon(theme.FavoriteIcon())
+			t.favoritesBtn.SetIcon(theme.ConfirmIcon())
 			t.favoritesBtn.Importance = widget.HighImportance
 		} else {
 			t.favoritesBtn.SetIcon(theme.RadioButtonIcon())
