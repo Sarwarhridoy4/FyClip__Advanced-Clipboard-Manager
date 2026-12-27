@@ -75,10 +75,10 @@ func New() *App {
 	a.window = a.fyneApp.NewWindow("FyClip - Clipboard Manager")
 	winW, winH := 900, 600
 	if prefs := a.fyneApp.Preferences(); prefs != nil {
-		if w := prefs.GetInt("window_width", 0); w > 0 {
+		if w := prefs.Int("window_width"); w > 0 {
 			winW = w
 		}
-		if h := prefs.GetInt("window_height", 0); h > 0 {
+		if h := prefs.Int("window_height"); h > 0 {
 			winH = h
 		}
 	}
@@ -153,7 +153,7 @@ func New() *App {
 
 	// Restore persisted split offset (U2).
 	if prefs := a.fyneApp.Preferences(); prefs != nil {
-		if off := prefs.GetFloat("split_offset", 0); off > 0 && off < 1 {
+		if off := prefs.Float("split_offset"); off > 0 && off < 1 {
 			a.mainUI.SetSplitOffset(off)
 		}
 	}
