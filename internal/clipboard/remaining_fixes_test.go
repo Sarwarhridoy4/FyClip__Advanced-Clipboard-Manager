@@ -284,7 +284,7 @@ func TestManagerQuarantinesCorruptHistoryOnStartup(t *testing.T) {
 
 	// Corrupt the history file, then restart: manager must start
 	// empty (quarantining the bad file) instead of failing (U12).
-	historyPath := filepath.Join(base, ".fyclip", "clipboard_history.json")
+	historyPath := filepath.Join(base, "test_storage", ".fyclip", "clipboard_history.json") // NewStorage appends .fyclip to the base path
 	if err := os.WriteFile(historyPath, []byte("garbage"), 0600); err != nil {
 		t.Fatalf("corrupt: %v", err)
 	}
