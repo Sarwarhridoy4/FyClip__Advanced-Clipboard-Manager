@@ -16,6 +16,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Quick Paste from System Tray**: Added Quick Paste option to system tray menu for fast access while app is running
 - **Equal-Width Toolbar Buttons**: Toolbar rows now use grid layout so buttons share equal width
 - **Simplified Date Filtering**: Replaced custom calendar widget with straightforward From/To date inputs in YYYY-MM-DD format
+
+### Fixed
+- **Quick Paste Keyboard Handling**: Navigation keys no longer fall through to main list when quick paste popup is open
+- **Clipboard Image Limits**: Reject oversized image dimensions before thumbnail generation and preview decoding
+- **Bounded Clipboard Reads**: Limit Linux clipboard subprocess output and reject oversized monitored text, image, and HTML payloads
+- **Backup Validation**: Validate backup versions, checksums, item counts, and item contents before restore
+- **Stored Item Validation**: Validate restored items and stored history records before using or saving them
+- **Update Download Safety**: Restrict release URLs and redirects to approved HTTPS GitHub hosts, cap download and extraction sizes, and reject unsafe archive paths
+- **Update Integrity**: Require and verify the SHA-256 digest published for a release asset before installation
+- **Regex Cache Limits**: Bound regex pattern length and cache growth
+- **Linux Packaging**: Correct hicolor icon paths and install only screenshots that exist in the source tree
+- **Build Version Metadata**: Pass version and build-time values through the correct Go linker variable names
+
+### Security
+- Keep legacy storage encryption keys intact instead of replacing them without re-encrypting the saved history
+- Create update downloads in private temporary directories and extract archives without following unsafe paths
+- Bound reads for history, snippets, backup files, and release metadata
+
+## [2.8.0] - 2026-12-27
+
+### Added
 - **Tests CI Workflow**: New `Tests` workflow (`go vet`, build, `go test` under Xvfb, targeted race-detector runs) on pull requests to `production` — previously no checks ran for `production` PRs
 - **Documentation Updates**: README/CHANGELOG/`PERFORMANCE_SUGGESTIONS.md`/`IMPROVEMENT.md` brought in line with the merged fixes; in-app About/Features dialogs no longer advertise a global Ctrl+Shift+V hotkey (Quick Panel is F1-while-focused or tray) and single-source the app version from `internal/version`
 
@@ -44,16 +65,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Double-Shutdown Panic**: tray Quit followed by app exit called `Manager.Shutdown` twice, closing the shutdown channel a second time (panic). Shutdown is now idempotent via `sync.Once`
-- **Quick Paste Keyboard Handling**: Navigation keys no longer fall through to main list when quick paste popup is open
-- **Clipboard Image Limits**: Reject oversized image dimensions before thumbnail generation and preview decoding
-- **Bounded Clipboard Reads**: Limit Linux clipboard subprocess output and reject oversized monitored text, image, and HTML payloads
-- **Backup Validation**: Validate backup versions, checksums, item counts, and item contents before restore
-- **Stored Item Validation**: Validate restored items and stored history records before using or saving them
-- **Update Download Safety**: Restrict release URLs and redirects to approved HTTPS GitHub hosts, cap download and extraction sizes, and reject unsafe archive paths
-- **Update Integrity**: Require and verify the SHA-256 digest published for a release asset before installation
-- **Regex Cache Limits**: Bound regex pattern length and cache growth
-- **Linux Packaging**: Correct hicolor icon paths and install only screenshots that exist in the source tree
-- **Build Version Metadata**: Pass version and build-time values through the correct Go linker variable names
 - **Tray Stale-Index Copy**: Tray recent items captured the filtered index at menu-build time, so a new copy arriving before the click pasted the wrong item; items are now resolved by ID at click time
 - **Quick Panel Arrow Navigation**: `Navigate` called `List.Select`, which fires `OnSelected` and pasted+closed the panel on the first arrow press
 - **Selection After Search**: Searching reset selection to -1, so Enter yielded "No item selected!"; selection is now preserved by item ID or falls back to the first match (Space no longer copies outside selection mode; `Ctrl+Enter` copies and hides)
@@ -62,11 +73,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Audit Bug Fixes (IMPROVEMENT.md §2, PR #115)**: Pin/copy-count changes are now reliably persisted (dirty-flag generation tracking); `BulkDelete`/`DeleteMultiple` remove exactly the selected items in one pass instead of deleting through a stale index map; `GetItem`/`GetSelected` no longer mutate state under a read lock (data race, and scrolling counted as LRU use); case-sensitive and regex search now match against the original-case content; the Pause button actually resumes monitoring; the toolbar theme choice is detected correctly and persisted to `config.json`; image preview no longer overlays info text on the image; Unicode-unsafe byte truncation fixed in search and the Quick Panel
 - **Keyboard Focus**: Removed the 100ms focus-stealing goroutine and `FocusLost` self-refocus that swallowed characters typed into the Search entry; keyboard focus is restored explicitly after a list selection
 - **Date Filter Validation**: Malformed `YYYY-MM-DD` input now shows an error instead of silently clearing the filter; the Settings dialog offers the actual current history limit instead of defaulting to 1000
-
-### Security
-- Keep legacy storage encryption keys intact instead of replacing them without re-encrypting the saved history
-- Create update downloads in private temporary directories and extract archives without following unsafe paths
-- Bound reads for history, snippets, backup files, and release metadata
 
 ## [2.3.0] - 2026-07-13
 
