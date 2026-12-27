@@ -3,23 +3,50 @@
 package hotkey
 
 import (
+	"errors"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 const (
-	modAlt   = 0x0001
-	modCtrl  = 0x0002
-	modShift = 0x0004
-	modWin   = 0x0008
+	modAlt      = 0x0001
+	modCtrl     = 0x0002
+	modShift    = 0x0004
+	modWin      = 0x0008
 	modNoRepeat = 0x4000
 
 	wmHotkey = 0x0312
+	pmRemove = 0x0001
 
 	hotkeyID = 0xf000 + 1
 )
+
+// x/sys/windows is a syscall-level package: it does not wrap the
+// Win32 window/message APIs, so call user32 directly.
+var (
+	user32                 = windows.NewLazySystemDLL("user32.dll")
+	procCreateWindowExW    = user32.NewProc("CreateWindowExW")
+	procDestroyWindow      = user32.NewProc("DestroyWindow")
+	procRegisterHotKey     = user32.NewProc("RegisterHotKey")
+	procUnregisterHotKey   = user32.NewProc("UnregisterHotKey")
+	procPeekMessageW       = user32.NewProc("PeekMessageW")
+	procTranslateMessage   = user32.NewProc("TranslateMessage")
+	procDispatchMessageW   = user32.NewProc("DispatchMessageW")
+)
+
+// winMsg mirrors the Win32 MSG structure (x64 layout).
+type winMsg struct {
+	hwnd    windows.Handle
+	message uint32
+	wParam  uintptr
+	lParam  uintptr
+	time    uint32
+	ptX     int32
+	ptY     int32
+}
 
 func windowsModifiers(m uint) uint32 {
 	var out uint32
@@ -36,6 +63,23 @@ func windowsModifiers(m uint) uint32 {
 		out |= modWin
 	}
 	return out | modNoRepeat
+}
+
+func createHiddenWindow() (windows.Handle, error) {
+	className, err := windows.UTF16PtrFromString("STATIC")
+	if err != nil {
+		return 0, err
+	}
+	r1, _, callErr := procCreateWindowExW.Call(
+		0, uintptr(unsafe.Pointer(className)), 0, 0,
+		0, 0, 0, 0, 0, 0, 0, 0)
+	if r1 == 0 {
+		if callErr != nil {
+			return 0, callErr
+		}
+		return 0, errors.New("CreateWindowExW failed")
+	}
+	return windows.Handle(r1), nil
 }
 
 func registerHotkey(modifiers uint, key rune, callback func()) (func(), error) {
@@ -59,36 +103,42 @@ func registerHotkey(modifiers uint, key rune, callback func()) (func(), error) {
 	resCh := make(chan result, 1)
 	quit := make(chan struct{})
 	go func() {
-		// Hidden owner window so messages have somewhere to go.
-		className, _ := windows.UTF16PtrFromString("STATIC")
-		hwnd, err := windows.CreateWindowEx(0, className, nil, 0, 0, 0, 0, 0, 0, 0, 0, nil)
+		hwnd, err := createHiddenWindow()
 		if err == nil {
-			err = windows.RegisterHotKey(hwnd, hotkeyID, windowsModifiers(modifiers), vk)
+			r1, _, callErr := procRegisterHotKey.Call(
+				uintptr(hwnd), uintptr(hotkeyID), uintptr(windowsModifiers(modifiers)), uintptr(vk))
+			if r1 == 0 {
+				err = callErr
+				if err == nil {
+					err = errors.New("RegisterHotKey failed (hotkey may be taken)")
+				}
+			}
 		}
 		resCh <- result{err: err, hwnd: hwnd}
 		if err != nil {
 			if hwnd != 0 {
-				_ = windows.DestroyWindow(hwnd)
+				procDestroyWindow.Call(uintptr(hwnd))
 			}
 			return
 		}
-		var msg windows.Msg
+		var msg winMsg
 		for {
-			// PeekMessage with a short timeout so quit is observed.
-			ret, _, _ := windows.PeekMessage(&msg, hwnd, 0, 0, windows.PM_REMOVE)
-			if ret != 0 {
-				if msg.Message == wmHotkey && int(msg.WParam) == hotkeyID {
+			// PeekMessage in a loop so quit is observed promptly.
+			r1, _, _ := procPeekMessageW.Call(
+				uintptr(unsafe.Pointer(&msg)), uintptr(hwnd), 0, 0, pmRemove)
+			if r1 != 0 {
+				if msg.message == wmHotkey && msg.wParam == hotkeyID {
 					callback()
 					continue
 				}
-				windows.TranslateMessage(&msg)
-				windows.DispatchMessage(&msg)
+				procTranslateMessage.Call(uintptr(unsafe.Pointer(&msg)))
+				procDispatchMessageW.Call(uintptr(unsafe.Pointer(&msg)))
 				continue
 			}
 			select {
 			case <-quit:
-				windows.UnregisterHotKey(hwnd, hotkeyID)
-				_ = windows.DestroyWindow(hwnd)
+				procUnregisterHotKey.Call(uintptr(hwnd), uintptr(hotkeyID))
+				procDestroyWindow.Call(uintptr(hwnd))
 				return
 			default:
 			}
