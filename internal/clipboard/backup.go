@@ -42,6 +42,15 @@ func (bm *BackupManager) CreateBackup(password string) ([]byte, error) {
 		return nil, fmt.Errorf("failed to load history: %w", err)
 	}
 
+	// Expand blob-backed images to inline data so the backup file
+	// is self-contained (Phase 3). A missing blob fails the backup
+	// loudly instead of silently exporting an image-less item.
+	for i := range items {
+		if err := bm.storage.ResolveImageData(&items[i]); err != nil {
+			return nil, fmt.Errorf("failed to include image data in backup: %w", err)
+		}
+	}
+
 	// Create backup structure
 	backup := Backup{
 		Version:   "1.0",
@@ -153,11 +162,13 @@ func (bm *BackupManager) ImportBackup(path string, password string, merge bool) 
 			}
 		}
 
-		return bm.storage.Save(existing)
+		_, err = bm.storage.Save(existing)
+		return err
 	}
 
 	// Replace mode - just save backup items
-	return bm.storage.Save(backup.Items)
+	_, err = bm.storage.Save(backup.Items)
+	return err
 }
 
 // encryptWithPassword encrypts data using AES-256-GCM with password-derived key

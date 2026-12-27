@@ -174,6 +174,13 @@ func (i *Item) SecureWipe() {
 		i.ImageData = strings.Repeat("\x00", len(i.ImageData))
 	}
 
+	// Clear blob reference (bytes live in the blob store) and thumbnail
+	i.ImageBlobKey = ""
+	i.ImageSize = 0
+	if len(i.Thumbnail) > 0 {
+		i.Thumbnail = strings.Repeat("\x00", len(i.Thumbnail))
+	}
+
 	// Clear file info
 	if i.FileInfo != nil {
 		i.FileInfo.Path = strings.Repeat("\x00", len(i.FileInfo.Path))

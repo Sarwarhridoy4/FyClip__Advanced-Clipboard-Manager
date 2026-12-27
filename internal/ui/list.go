@@ -30,6 +30,9 @@ type HistoryList struct {
 	selectionMode bool
 	selectedIDs   map[string]bool
 
+	// onDoubleTap, if set, copies the double-clicked row (Phase 3).
+	onDoubleTap func(int)
+
 	emptyBox  *fyne.Container
 	emptyText *widget.Label
 
@@ -119,6 +122,11 @@ func (hl *HistoryList) RefreshItem(index int) {
 	if hl.list != nil && index >= 0 {
 		hl.list.RefreshItem(widget.ListItemID(index))
 	}
+}
+
+// SetOnDoubleTap registers the double-click-to-copy handler (Phase 3).
+func (hl *HistoryList) SetOnDoubleTap(fn func(int)) {
+	hl.onDoubleTap = fn
 }
 
 // UnselectAll clears selection
@@ -215,7 +223,8 @@ func (hl *HistoryList) createTemplate() fyne.CanvasObject {
 	texts := container.NewVBox(titleLabel, metaLabel)
 	row := container.NewHBox(checkBox, thumbIcon, texts, pinBtn)
 
-	return container.NewPadded(row)
+	// Wrap so secondary/double taps reach the row (Phase 3).
+	return newRowTapWidget(container.NewPadded(row), hl)
 }
 
 // thumbnailResource returns the decoded thumbnail for an image item,
@@ -245,8 +254,14 @@ func (hl *HistoryList) updateItem(index int, obj fyne.CanvasObject) {
 		return
 	}
 
-	root, ok := obj.(*fyne.Container)
-	if !ok || len(root.Objects) == 0 {
+	var root *fyne.Container
+	if tw, isRow := obj.(*rowTapWidget); isRow {
+		tw.index = index
+		root, _ = tw.content.(*fyne.Container)
+	} else {
+		root, _ = obj.(*fyne.Container)
+	}
+	if root == nil || len(root.Objects) == 0 {
 		return
 	}
 	row, ok := root.Objects[0].(*fyne.Container)
@@ -342,6 +357,70 @@ func (hl *HistoryList) updateItem(index int, obj fyne.CanvasObject) {
 		meta += fmt.Sprintf(" · ×%d copies", item.CopyCount)
 	}
 	metaLabel.SetText(meta)
+}
+
+// showRowContextMenu shows the per-row actions menu (Phase 3):
+// Copy, Pin/Unpin, Copy Path (files) and Delete (undoable). All
+// actions resolve the item by ID at click time, so a history
+// change between the right-click and the click cannot act on the
+// wrong row.
+func (hl *HistoryList) showRowContextMenu(index int, ev *fyne.PointEvent) {
+	item, ok := hl.manager.GetItem(index)
+	if !ok {
+		return
+	}
+	// Select the row first (standard desktop behavior).
+	if hl.list != nil {
+		hl.list.Select(widget.ListItemID(index))
+	}
+	itemID := item.ID
+	resolveIndex := func() int { return hl.manager.FindIndexByID(itemID) }
+
+	items := []*fyne.MenuItem{
+		fyne.NewMenuItem("Copy", func() {
+			if idx := resolveIndex(); idx >= 0 {
+				if err := hl.manager.CopyToClipboard(idx); err != nil {
+					ShowNotification(hl.app, "Copy failed: "+err.Error())
+				}
+			}
+		}),
+	}
+	pinLabel := "Pin"
+	if item.Pinned {
+		pinLabel = "Unpin"
+	}
+	items = append(items, fyne.NewMenuItem(pinLabel, func() {
+		if idx := resolveIndex(); idx >= 0 && hl.manager.TogglePin(idx) {
+			hl.manager.SaveHistory()
+			hl.Refresh()
+		}
+	}))
+	if item.Type == clipboard.TypeFile && item.FileInfo != nil {
+		path := item.FileInfo.Path
+		items = append(items, fyne.NewMenuItem("Copy Path", func() {
+			_ = hl.manager.CopyTextToClipboard(path)
+		}))
+	}
+	items = append(items, fyne.NewMenuItemSeparator())
+	if item.Pinned {
+		items = append(items, fyne.NewMenuItem("Delete (pinned — unpin first)", nil))
+	} else {
+		items = append(items, fyne.NewMenuItem("Delete", func() {
+			if idx := resolveIndex(); idx >= 0 {
+				_ = hl.manager.Delete(idx)
+			}
+		}))
+	}
+
+	if ev == nil || hl.app == nil {
+		return
+	}
+	canvas := hl.app.Driver().CanvasForObject(hl.list)
+	if canvas == nil {
+		return
+	}
+	popup := widget.NewPopUpMenu(fyne.NewMenu("", items...), canvas)
+	popup.ShowAtPosition(ev.AbsolutePosition)
 }
 
 func preferredDocIcon() fyne.Resource {

@@ -30,6 +30,16 @@ jobs:
     - name: Build
       run: go build ./...
 
+    # Phase 3 platform watchers/hotkey ship per-OS implementations
+    # the Linux build never compiles (Windows syscall paths, macOS
+    # no-cgo stubs). Cross-compile those packages CGO-free so type
+    # errors surface here instead of on user machines. (macOS cgo
+    # files need a Mac toolchain and stay unchecked.)
+    - name: Cross-compile platform packages (windows/darwin, no cgo)
+      run: |
+        GOOS=windows CGO_ENABLED=0 go build ./internal/hotkey/ ./internal/clipboard/
+        GOOS=darwin CGO_ENABLED=0 go build ./internal/hotkey/
+
     # xvfb provides the X display that the native-clipboard and Fyne
     # test binaries expect on a headless runner.
     - name: Test

@@ -309,6 +309,10 @@ streaming marshal→gzip→encrypt on save. Idle cost today is ~0.5 polls/sec at
 25. ✅ Precompiled category regexes; 4KB classify sample; `json.Valid`
 26. ✅ Direct-write copy path (no copy+wipe); stored-hash reuse for suppression
 27. ✅ Incremental `pinnedCount`; dead `CheckMemoryPressure`/`ItemPool` removed
+28. ✅ Content-addressed image blobs (`~/.fyclip/blobs/`, SHA-256 keys) — unchanged images are never rewritten per save; the history JSON carries keys only; unreferenced blobs pruned on save
+29. ✅ Streaming save pipeline (JSON → gzip → chunked AEAD → temp file → rename) — peak memory ≈ one 64 KiB chunk instead of whole-history copies; legacy-format histories still load and migrate
+30. ✅ Event-driven clipboard watching (`wl-paste --watch` / XFixes / `WM_CLIPBOARDUPDATE` / NSPasteboard `changeCount`) — zero payload reads while idle (was ≥0.5 Hz even after adaptive backoff), 30 s safety tick, adaptive polling as fallback
+31. ✅ Configurable save debounce (`auto_save_interval`, default 5 s, clamped; flush on clean shutdown) + idempotent `Shutdown`
 
 ---
 
@@ -320,3 +324,5 @@ streaming marshal→gzip→encrypt on save. Idle cost today is ~0.5 polls/sec at
 - `internal/clipboard/validation.go` — `SafeString` (`utf8.Valid(data)`)
 - `internal/clipboard/manager.go` (follow-up) — `deleteByIDsLocked`/`BulkDelete`/`DeleteMultiple` one-pass filter; pure `GetItem`/`GetSelected` + LRU touch in `SetSelected`; `updateFilteredLocked` (day-boundary hoist); `markDirtyLocked` + save generation counter; `PrepareForSearch` in `AddItem`/`loadHistory`
 - `internal/ui/preview.go` / `internal/ui/window.go` (follow-up) — single markdown parse in `showText`; `onQuickPaste` via `FindIndexByID`
+- `internal/clipboard/blob.go` / `streamcrypto.go` / `storage.go` (Phase 3) — content-addressed blob store; chunked-AEAD streaming writer/reader; streaming `Save`/`Load` with legacy fallback; blob migration + prune in `Save`
+- `internal/clipboard/watch_*.go` / `internal/hotkey/` (Phase 3) — per-platform event watchers (wl FIFO, XFixes, Win32 listener, NSPasteboard changeCount) and the global-hotkey package behind the monitor's event-driven mode

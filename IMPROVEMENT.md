@@ -41,6 +41,23 @@
 > right-click row context menus and double-click-to-copy. §8 checklist items are covered by the
 > new regression tests + benchmarks (`remaining_fixes_test.go`, `BenchmarkBulkDelete1000`,
 > `BenchmarkDisplayText80_10MB`, …) except the manual idle-profile measurement (needs a desktop).
+>
+> **Status update 4 — Phase 3 implementation (2026-12-27, PR #118):** the remaining roadmap bets
+> landed. Event-driven monitoring: `wl-paste --watch` FIFO (Wayland), XFixes selection-owner events
+> (X11/cgo), `WM_CLIPBOARDUPDATE` (Windows), NSPasteboard `changeCount` polling (macOS/cgo) — with a
+> 30 s safety tick and the adaptive poller as fallback. Real global hotkey Ctrl+Shift+V
+> (`internal/hotkey`: X11 grab, `RegisterHotKey`, Carbon) behind a persisted Settings toggle;
+> pure-Wayland sessions fall back to F1/tray and the log says so. Content-addressed image blobs
+> (`~/.fyclip/blobs/`, SHA-256 keys, encrypted at rest, pruned on save) + streaming
+> JSON→gzip→chunked-AEAD save with legacy-format load/migration. Leftover smalls also done:
+> right-click row context menu, double-click-to-copy, button tooltips, persisted search-mode
+> options, `auto_save_interval` wiring, geometry saved on tray Quit, live split-orientation
+> switching on resize. New tests: `blob_stream_test.go` (blob round-trip/dedup, stream
+> tamper/truncation, legacy load+migrate, prune, debounce wiring, shutdown idempotence) and a CI
+> cross-compile step for the Windows/macOS platform packages. Still needs a real desktop (§8):
+> runtime verification of the Wayland/macOS/Windows watchers + hotkey and the idle `strace`
+> profile; the macOS cgo paths are not compile-checked by CI (no Mac runner). Also fixed en route:
+> double-`Shutdown` panic on tray Quit (channel closed twice).
 
 ---
 
@@ -660,6 +677,9 @@ real global hotkey (per-platform), Quick Panel as type-to-filter launcher (U7), 
 image blob storage (P8), snippet edit/share, i18n via Fyne translations (no l10n hooks exist today),
 persisted window/split/search options (U2).
 
+*Implemented in PR #118 (see Status update 4) except snippet share + i18n, which remain roadmap
+items; runtime verification of the platform watchers/hotkey still needs a desktop (§8).*
+
 ---
 
 ## 8. Verification checklist (manual QA for the above)
@@ -671,11 +691,14 @@ persisted window/split/search options (U2).
 - [ ] Search: case-sensitive `Foo` ≠ `foo`; invalid regex shows error; fuzzy finds subsequence.
 - [ ] 10 MB text item: list scrolls smoothly, preview opens <~100 ms, no multi-MB markdown parse.
 - [ ] Screenshot/image item: thumbnail visible in list; preview shows image XOR info, not both.
-- [ ] Idle 60 s on Linux: `strace` shows ~0 `wl-paste`/`xclip` execs; CPU ≈ 0.
+- [ ] Idle 60 s on Linux: `strace` shows ~0 `wl-paste`/`xclip` execs; CPU ≈ 0. (Phase 3: the event-driven watcher should make this hold on Wayland and X11 alike — verify.)
 - [ ] Theme Dark → restart → still Dark, button reads "Dark".
 - [ ] Narrow window (~480 px): no horizontal clipping; preview reachable; dialogs usable.
 - [ ] Empty history & no-search-results states explain themselves with a clear-filter action.
 - [ ] `go test -race ./...` clean; headline benchmarks not regressed >10%.
+- [ ] `Ctrl+Shift+V` opens the Quick Panel from another app (X11 / XWayland / Windows / macOS); F1 still works while focused; disabling it in Settings sticks across restart.
+- [ ] Image item copied → restart → preview shows it and Copy still pastes the image (blob store); a pre-Phase-3 history file still loads and migrates its images to blobs on first save.
+- [ ] `~/.fyclip/blobs/` disk usage stays bounded after deleting image items (prune on save).
 
 ---
 

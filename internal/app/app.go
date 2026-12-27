@@ -15,6 +15,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 
 	"github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/internal/clipboard"
+	"github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/internal/hotkey"
 	"github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/internal/config"
 	"github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/internal/tray"
 	"github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/internal/ui"
@@ -34,6 +35,9 @@ type App struct {
 	mainUI  *ui.MainWindow
 	tray    *tray.SystemTray
 	configMgr *config.ConfigManager
+
+	// unregisterHotkey releases the global Quick Panel hotkey.
+	unregisterHotkey func()
 }
 
 // New creates a new FyClip application
@@ -143,6 +147,9 @@ func New() *App {
 			if cfg.PauseDuration > 0 {
 				a.manager.SetPauseDuration(cfg.PauseDuration)
 			}
+			if cfg.AutoSaveInterval > 0 {
+				a.manager.SetAutoSaveInterval(cfg.AutoSaveInterval)
+			}
 			ui.SetNotificationsEnabled(cfg.EnableNotifications)
 		}
 	}
@@ -182,6 +189,8 @@ func New() *App {
 			MonitoringIntervalMS: int(cfg.MonitoringInterval / time.Millisecond),
 			PauseSeconds:         int(cfg.PauseDuration / time.Second),
 			MaxHistory:           cfg.MaxHistoryItems,
+			AutoSaveSeconds:      int(cfg.AutoSaveInterval / time.Second),
+			GlobalHotkey:         a.globalHotkeyPrefEnabled(),
 		}, true
 	})
 	a.mainUI.SetSettingsHandler(func(vals ui.SettingsValues) error {
@@ -199,6 +208,7 @@ func New() *App {
 		updated.MonitoringInterval = time.Duration(vals.MonitoringIntervalMS) * time.Millisecond
 		updated.PauseDuration = time.Duration(vals.PauseSeconds) * time.Second
 		updated.MaxHistoryItems = vals.MaxHistory
+		updated.AutoSaveInterval = time.Duration(vals.AutoSaveSeconds) * time.Second
 		if err := updated.Validate(); err != nil {
 			return err
 		}
@@ -206,6 +216,7 @@ func New() *App {
 			return err
 		}
 		ui.SetNotificationsEnabled(updated.EnableNotifications)
+		a.setGlobalHotkeyEnabled(vals.GlobalHotkey)
 		return nil
 	})
 
@@ -232,24 +243,24 @@ func New() *App {
 		if a.mainUI != nil {
 			a.mainUI.ShowQuickPanel()
 		}
+	}, func() {
+		// Tray Quit bypasses the close intercept: persist window
+		// geometry on the way out too (Phase 3).
+		a.persistWindowGeometry()
 	})
 	a.tray.Setup()
 
 	// Hide window instead of exit; also persist geometry (U2) so
 	// size/split are remembered across restarts.
 	a.window.SetCloseIntercept(func() {
-		if prefs := a.fyneApp.Preferences(); prefs != nil {
-			size := a.window.Canvas().Size()
-			if size.Width > 0 && size.Height > 0 {
-				prefs.SetInt("window_width", int(size.Width))
-				prefs.SetInt("window_height", int(size.Height))
-			}
-			if a.mainUI != nil {
-				prefs.SetFloat("split_offset", a.mainUI.SplitOffset())
-			}
-		}
+		a.persistWindowGeometry()
 		a.window.Hide()
 	})
+
+	// Global Quick Panel hotkey: Ctrl+Shift+V from any app (Phase 3).
+	if a.globalHotkeyPrefEnabled() {
+		a.enableGlobalHotkey()
+	}
 
 	return a
 }
@@ -261,6 +272,11 @@ func (a *App) Run() error {
 	}
 
 	defer func() {
+		a.persistWindowGeometry()
+		if a.unregisterHotkey != nil {
+			a.unregisterHotkey()
+			a.unregisterHotkey = nil
+		}
 		if a.manager != nil {
 			a.manager.Shutdown()
 		}
@@ -304,4 +320,81 @@ func (a *App) loadIcon() fyne.Resource {
 		}
 	}
 	return theme.ContentPasteIcon()
+}
+
+// persistWindowGeometry saves window size and split offset (U2);
+// called on close-to-tray, on tray Quit, and at Run exit (Phase 3).
+func (a *App) persistWindowGeometry() {
+	if a == nil || a.fyneApp == nil || a.window == nil {
+		return
+	}
+	prefs := a.fyneApp.Preferences()
+	if prefs == nil {
+		return
+	}
+	size := a.window.Canvas().Size()
+	if size.Width > 0 && size.Height > 0 {
+		prefs.SetInt("window_width", int(size.Width))
+		prefs.SetInt("window_height", int(size.Height))
+	}
+	if a.mainUI != nil {
+		prefs.SetFloat("split_offset", a.mainUI.SplitOffset())
+	}
+}
+
+// globalHotkeyPrefEnabled reports the persisted hotkey toggle
+// (default on). The stored key is the inverse ("..._disabled")
+// because Fyne's Preferences.Bool has no default-value parameter
+// in v2.8: unset reads false, which we map to enabled.
+func (a *App) globalHotkeyPrefEnabled() bool {
+	if a.fyneApp != nil {
+		if prefs := a.fyneApp.Preferences(); prefs != nil {
+			return !prefs.Bool("global_hotkey_disabled")
+		}
+	}
+	return true
+}
+
+// setGlobalHotkeyEnabled persists the toggle and applies it live.
+func (a *App) setGlobalHotkeyEnabled(enabled bool) {
+	if a.fyneApp != nil {
+		if prefs := a.fyneApp.Preferences(); prefs != nil {
+			prefs.SetBool("global_hotkey_disabled", !enabled)
+		}
+	}
+	if enabled {
+		a.enableGlobalHotkey()
+	} else {
+		a.disableGlobalHotkey()
+	}
+}
+
+// enableGlobalHotkey registers Ctrl+Shift+V to open the Quick Panel
+// from any application. Best-effort (Phase 3): where registration
+// is impossible (pure Wayland session, another app owns the combo),
+// F1-while-focused and the tray menu remain available.
+func (a *App) enableGlobalHotkey() {
+	if a.unregisterHotkey != nil {
+		return
+	}
+	unregister, err := hotkey.Register(hotkey.ModCtrl|hotkey.ModShift, 'v', func() {
+		fyne.Do(func() {
+			if a.mainUI != nil {
+				a.mainUI.ShowQuickPanel()
+			}
+		})
+	})
+	if err != nil {
+		log.Printf("global hotkey unavailable (%v); use F1 or the tray for the Quick Panel", err)
+		return
+	}
+	a.unregisterHotkey = unregister
+	log.Printf("global hotkey Ctrl+Shift+V registered")
+}
+
+func (a *App) disableGlobalHotkey() {
+	if a.unregisterHotkey != nil {
+		a.unregisterHotkey()
+		a.unregisterHotkey = nil
+	}
 }

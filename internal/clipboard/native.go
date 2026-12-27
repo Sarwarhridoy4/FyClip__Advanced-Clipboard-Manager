@@ -179,20 +179,25 @@ func (nc *NativeClipboard) WriteText(data []byte) error {
 	return err
 }
 
-// WriteImage writes image to clipboard
+// WriteImage writes base64 image to clipboard
 func (nc *NativeClipboard) WriteImage(base64Data string) error {
-	if !nc.available {
-		return fmt.Errorf("clipboard not available")
-	}
-
 	data, err := base64.StdEncoding.DecodeString(base64Data)
 	if err != nil {
 		return fmt.Errorf("failed to decode image: %w", err)
 	}
+	return nc.WriteImageBytes(data)
+}
+
+// WriteImageBytes writes raw image bytes to the clipboard (Phase 3:
+// blob-resolved items have bytes, not base64).
+func (nc *NativeClipboard) WriteImageBytes(data []byte) error {
+	if !nc.available {
+		return fmt.Errorf("clipboard not available")
+	}
 
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("Panic in WriteImage: %v", r)
+			log.Printf("Panic in WriteImageBytes: %v", r)
 		}
 	}()
 
@@ -204,9 +209,16 @@ func (nc *NativeClipboard) WriteImage(base64Data string) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_, err = clipboard.Write(ctx, clipboard.FmtImage, data)
+	_, err := clipboard.Write(ctx, clipboard.FmtImage, data)
 	return err
 }
+
+// Compile-time guarantee that every platform watcher file
+// implements WatchChanges with this exact signature (the
+// windows/darwin implementations are not compiled by Linux CI).
+var _ interface {
+	WatchChanges(context.Context, func(), func()) (func(), bool)
+} = (*NativeClipboard)(nil)
 
 // ReadHTML reads HTML from clipboard
 func (nc *NativeClipboard) ReadHTML() []byte {

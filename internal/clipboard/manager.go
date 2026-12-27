@@ -4,6 +4,7 @@ package clipboard
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"iter"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -105,6 +107,16 @@ type Manager struct {
 	// Shutdown can wait for them.
 	thumbWG sync.WaitGroup
 
+	// saveDebounceNs is the debounced-save delay (auto_save_interval
+	// config, Phase 3). Defaults to SaveDebounce; the app layer sets
+	// it from config. Atomic: read by the save dispatcher goroutine.
+	saveDebounceNs atomic.Int64
+
+	// shutdownOnce makes Shutdown idempotent (tray Quit and the app
+	// Run defer both call it; a second close(shutdownChan) would
+	// panic).
+	shutdownOnce sync.Once
+
 	// Callbacks
 	onUpdate func()
 	onError  func(error)
@@ -159,6 +171,8 @@ func NewManager(cfg Config) (*Manager, error) {
 		onInfo:                cfg.OnInfo,
 	}
 
+	m.saveDebounceNs.Store(SaveDebounce.Nanoseconds())
+
 	// Load snippets
 	if err := m.snippets.LoadSnippets(); err != nil {
 		// Log but don't fail - snippets are optional
@@ -201,7 +215,7 @@ func (m *Manager) loadHistory() error {
 
 	var thumbBackfill []string
 	for _, it := range items {
-		if it.Type == TypeImage && it.Thumbnail == "" && it.ImageData != "" {
+		if it.Type == TypeImage && it.Thumbnail == "" && (it.ImageData != "" || it.ImageBlobKey != "") {
 			thumbBackfill = append(thumbBackfill, it.ID)
 		}
 	}
@@ -251,22 +265,30 @@ func (m *Manager) quarantineHistory(loadErr error) error {
 // paths must never block on thumbnail generation.
 func (m *Manager) scheduleThumbnailByID(id string) {
 	m.mu.RLock()
-	imageData := ""
+	var snap Item
+	found := false
 	if idx, exists := m.idIndexMap[id]; exists && idx < len(m.history) {
-		imageData = m.history[idx].ImageData
+		snap = m.history[idx]
+		found = true
 	}
 	m.mu.RUnlock()
-	if imageData == "" {
+	if !found {
 		return
 	}
-	m.scheduleThumbnail(id, imageData)
+	// Blob-backed items resolve through the store; inline items
+	// decode from base64 (both via ImageBytes).
+	data, err := m.ImageBytes(&snap)
+	if err != nil || len(data) == 0 {
+		return
+	}
+	m.scheduleThumbnailBytes(id, data)
 }
 
-// scheduleThumbnail generates (id, imageData)'s thumbnail in the
-// background and stores it back by ID, marking history dirty so the
-// debounced save persists it.
-func (m *Manager) scheduleThumbnail(id, imageData string) {
-	if id == "" || imageData == "" {
+// scheduleThumbnailBytes generates the thumbnail for id from raw
+// image bytes in the background and stores it back by ID, marking
+// history dirty so the debounced save persists it.
+func (m *Manager) scheduleThumbnailBytes(id string, data []byte) {
+	if id == "" || len(data) == 0 {
 		return
 	}
 	m.thumbWG.Add(1)
@@ -277,7 +299,7 @@ func (m *Manager) scheduleThumbnail(id, imageData string) {
 			return
 		default:
 		}
-		thumb := GenerateThumbnail(imageData)
+		thumb := GenerateThumbnailFromBytes(data)
 		if thumb == "" {
 			return
 		}
@@ -384,16 +406,27 @@ func (m *Manager) saveHistoryNow() {
 	gen := m.saveGen
 	m.mu.RUnlock()
 
-	if err := m.storage.Save(items); err != nil {
+	migrations, err := m.storage.Save(items)
+	if err != nil {
 		if m.onError != nil {
 			m.onError(fmt.Errorf("failed to save history: %w", err))
 		}
 		return
 	}
 
+	m.mu.Lock()
+	// Apply blob migrations to the live items (the save only saw a
+	// snapshot): drop the in-memory base64 now that the bytes are
+	// content-addressed on disk (Phase 3).
+	for i := range m.history {
+		if mig, ok := migrations[m.history[i].ID]; ok && m.history[i].ImageData != "" {
+			m.history[i].ImageBlobKey = mig.Key
+			m.history[i].ImageSize = mig.Size
+			m.history[i].ImageData = ""
+		}
+	}
 	// Only clear dirty if nothing changed while the save was in flight;
 	// otherwise the newer change would never be persisted.
-	m.mu.Lock()
 	if m.saveGen == gen {
 		m.dirty = false
 	}
@@ -415,7 +448,7 @@ func (m *Manager) AddItem(item Item) AddItemResult {
 	if ValidateItem(&item) != nil {
 		return AddItemResult{}
 	}
-	if item.Content == "" && item.ImageData == "" {
+	if item.Content == "" && item.ImageData == "" && item.ImageBlobKey == "" {
 		return AddItemResult{}
 	}
 
@@ -493,7 +526,9 @@ func (m *Manager) AddItem(item Item) AddItemResult {
 	if needThumbnail {
 		// Background generation: the capture path (monitor goroutine)
 		// must not block on image decode/resize (P6).
-		m.scheduleThumbnail(newItem.ID, newItem.ImageData)
+		if raw, err := base64.StdEncoding.DecodeString(newItem.ImageData); err == nil {
+			m.scheduleThumbnailBytes(newItem.ID, raw)
+		}
 	}
 
 	return AddItemResult{
@@ -1064,6 +1099,15 @@ func (m *Manager) FilterSummary() string {
 
 // StorageSize returns the on-disk size of the encrypted history
 // file in bytes, or 0 when it cannot be stated (U10).
+// ImageBytes returns the raw image bytes for an item, resolving
+// blob-backed items through the storage blob store (Phase 3).
+func (m *Manager) ImageBytes(item *Item) ([]byte, error) {
+	if m == nil || m.storage == nil {
+		return nil, fmt.Errorf("storage unavailable")
+	}
+	return m.storage.ImageBytes(item)
+}
+
 func (m *Manager) StorageSize() int64 {
 	fi, err := os.Stat(m.storage.GetPath())
 	if err != nil {
@@ -1539,8 +1583,13 @@ func (m *Manager) validateClipboardContent(item *Item) error {
 			return fmt.Errorf("clipboard content exceeds maximum size limit (%d bytes)", MaxClipboardTextSize)
 		}
 	case TypeImage:
+		// Inline payloads are size-checked here; blob payloads are
+		// capped by BlobStore.Get at resolve time.
 		if len(item.ImageData) > MaxClipboardImageSize {
 			return fmt.Errorf("clipboard image exceeds maximum size limit (%d bytes)", MaxClipboardImageSize)
+		}
+		if item.ImageData == "" && item.ImageBlobKey == "" {
+			return fmt.Errorf("image item has no image data")
 		}
 	case TypeFile:
 		if item.FileInfo != nil && len(item.FileInfo.Path) > MaxClipboardPathSize {
@@ -1574,8 +1623,11 @@ func (m *Manager) clipboardWriteHash(item *Item, _ bool) string {
 		if item.Hash != "" {
 			return item.Hash
 		}
-		sum := sha256.Sum256([]byte(item.ImageData))
-		return hex.EncodeToString(sum[:])
+		if data, err := m.ImageBytes(item); err == nil {
+			sum := sha256.Sum256(data)
+			return hex.EncodeToString(sum[:])
+		}
+		return ""
 	case TypeFile:
 		if item.FileInfo == nil {
 			return ""
@@ -1632,7 +1684,11 @@ func (m *Manager) copyItemToClipboard(item *Item, asHTML bool) error {
 			return err
 		}
 	case TypeImage:
-		if err := m.native.WriteImage(item.ImageData); err != nil {
+		data, err := m.ImageBytes(item)
+		if err != nil {
+			return fmt.Errorf("failed to load image data: %w", err)
+		}
+		if err := m.native.WriteImageBytes(data); err != nil {
 			return err
 		}
 	case TypeFile:
@@ -1790,7 +1846,7 @@ func (m *Manager) saveDispatcher() {
 
 	resetTimer := func() {
 		if timer == nil {
-			timer = time.NewTimer(SaveDebounce)
+			timer = time.NewTimer(m.saveDebounce())
 			timerC = timer.C
 			return
 		}
@@ -1800,7 +1856,7 @@ func (m *Manager) saveDispatcher() {
 			default:
 			}
 		}
-		timer.Reset(SaveDebounce)
+		timer.Reset(m.saveDebounce())
 		timerC = timer.C
 	}
 
@@ -1843,8 +1899,36 @@ func (m *Manager) saveDispatcher() {
 	}
 }
 
-// Shutdown stops the manager gracefully with timeout
+// saveDebounce returns the current debounced-save delay.
+func (m *Manager) saveDebounce() time.Duration {
+	if ns := m.saveDebounceNs.Load(); ns > 0 {
+		return time.Duration(ns)
+	}
+	return SaveDebounce
+}
+
+// SetAutoSaveInterval sets the debounced-save delay from the
+// auto_save_interval config (Phase 3; previously defined-but-unwired).
+// Values are clamped to a sane range; a clean Shutdown always
+// flushes pending saves regardless of the interval.
+func (m *Manager) SetAutoSaveInterval(d time.Duration) {
+	if d < 100*time.Millisecond {
+		d = 100 * time.Millisecond
+	}
+	if d > 10*time.Minute {
+		d = 10 * time.Minute
+	}
+	m.saveDebounceNs.Store(d.Nanoseconds())
+}
+
+// Shutdown stops the manager gracefully with timeout. Safe to call
+// more than once (tray Quit + app Run defer): only the first call
+// runs; later calls are no-ops.
 func (m *Manager) Shutdown() {
+	m.shutdownOnce.Do(m.shutdown)
+}
+
+func (m *Manager) shutdown() {
 	m.mu.Lock()
 	m.running = false
 	m.mu.Unlock()

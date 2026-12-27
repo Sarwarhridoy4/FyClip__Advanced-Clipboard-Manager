@@ -90,7 +90,7 @@ func BenchmarkStorageSave1000(b *testing.B) {
 
 	
 	for b.Loop() {
-		if err := s.Save(items); err != nil {
+		if _, err := s.Save(items); err != nil {
 			b.Fatalf("save: %v", err)
 		}
 	}
@@ -198,7 +198,7 @@ func BenchmarkStorageLoad100(b *testing.B) {
 	if err != nil {
 		b.Fatalf("new storage: %v", err)
 	}
-	if err := s.Save(makeBenchmarkItems(100)); err != nil {
+	if _, err := s.Save(makeBenchmarkItems(100)); err != nil {
 		b.Fatalf("seed save: %v", err)
 	}
 	b.ReportAllocs()

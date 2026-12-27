@@ -64,8 +64,16 @@ type Item struct {
 	ID           string    `json:"id"`
 	Type         ItemType  `json:"type"`
 	Content      string    `json:"content"`
-	ImageData    string    `json:"image_data,omitempty"`
-	ImageType    string    `json:"image_type,omitempty"`
+	ImageData string `json:"image_data,omitempty"`
+	// ImageBlobKey is the content-addressed blob key (SHA-256 hex)
+	// for image bytes stored under ~/.fyclip/blobs/ (Phase 3). When
+	// set, ImageData is empty and the bytes must be resolved via
+	// Manager/Storage.ImageBytes.
+	ImageBlobKey string `json:"image_blob,omitempty"`
+	// ImageSize is the decoded image size in bytes (accurate even
+	// after ImageData is migrated to a blob).
+	ImageSize    int64  `json:"image_size,omitempty"`
+	ImageType    string `json:"image_type,omitempty"`
 	Thumbnail    string    `json:"thumbnail,omitempty"` // Compressed thumbnail for list display
 	HTMLContent  string    `json:"html_content,omitempty"`
 	FileInfo     *FileInfo `json:"file_info,omitempty"`
@@ -489,10 +497,18 @@ func GenerateThumbnail(base64Data string) string {
 	if base64Data == "" {
 		return ""
 	}
-
-	// Decode base64
 	data, err := base64.StdEncoding.DecodeString(base64Data)
 	if err != nil {
+		return ""
+	}
+	return GenerateThumbnailFromBytes(data)
+}
+
+// GenerateThumbnailFromBytes creates a compressed thumbnail from raw
+// image bytes (blob-resolved images have no base64 form in memory).
+// Returns empty string if generation fails.
+func GenerateThumbnailFromBytes(data []byte) string {
+	if len(data) == 0 {
 		return ""
 	}
 

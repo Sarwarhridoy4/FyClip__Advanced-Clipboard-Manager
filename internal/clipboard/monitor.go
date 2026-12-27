@@ -3,6 +3,7 @@ package clipboard
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -11,11 +12,17 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const defaultMonitorInterval = 300 * time.Millisecond
 const waylandHelperInterval = 750 * time.Millisecond
+
+// watchSafetyInterval is the backstop wakeup period while an
+// event-driven watcher is active (Phase 3): events drive captures,
+// this only guards against a missed event.
+const watchSafetyInterval = 30 * time.Second
 
 // maxIdleInterval caps the adaptive backoff while the clipboard is
 // unchanged (P1): idle polling drops from 3.3 Hz to 0.5 Hz, and any
@@ -184,7 +191,14 @@ func (m *Monitor) SetProgrammaticCopy(data []byte) {
 	m.SetProgrammaticHash(hex.EncodeToString(hash[:]))
 }
 
-// monitorLoop continuously checks the clipboard
+// monitorLoop drives clipboard capture. Phase 3: when the platform
+// offers an event-driven watcher (wl-paste --watch, XFixes
+// selection-owner events, WM_CLIPBOARDUPDATE, NSPasteboard
+// changeCount), captures happen on events plus a 30s safety tick.
+// Otherwise it falls back to adaptive polling: 300ms base backing
+// off to 2s while idle, resetting on any change (P1). While paused
+// no native reads happen at all; wakeups are aligned to the pause
+// expiry so capture resumes promptly.
 func (m *Monitor) monitorLoop() {
 	defer func() {
 		if r := recover(); r != nil {
@@ -205,39 +219,102 @@ func (m *Monitor) monitorLoop() {
 		}
 	}()
 
-	current := m.baseInterval
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	events := make(chan struct{}, 1)
+	poke := func() {
+		select {
+		case events <- struct{}{}:
+		default:
+		}
+	}
+	var watching atomic.Bool
+	stopWatch, ok := m.native.WatchChanges(ctx, poke, func() {
+		if watching.Swap(false) {
+			log.Printf("clipboard monitor: event watcher exited, falling back to polling")
+		}
+		poke()
+	})
+	if ok {
+		watching.Store(true)
+		log.Printf("clipboard monitor: event-driven mode")
+	} else {
+		log.Printf("clipboard monitor: polling mode (no event watcher available)")
+	}
+	if stopWatch != nil {
+		defer stopWatch()
+	}
+
+	baseInterval := func() time.Duration {
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		return m.baseInterval
+	}
+
+	// Seed last-seen state from the current clipboard immediately
+	// (the pre-Phase-3 loop did this on its first tick).
+	if !m.IsPaused() {
+		m.checkClipboard()
+	}
+
+	current := baseInterval()
 	timer := time.NewTimer(current)
 	defer timer.Stop()
+	resetTimer := func(d time.Duration) {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(d)
+	}
+	delay := func(changed bool) time.Duration {
+		base := baseInterval()
+		if m.IsPaused() {
+			if rem := m.PausedRemaining(); rem > 0 && rem < base {
+				return rem
+			}
+			return base
+		}
+		if watching.Load() {
+			return watchSafetyInterval
+		}
+		if changed {
+			current = base
+		} else if current < base {
+			current = base
+		} else {
+			// Adaptive backoff while idle (P1): 300ms -> ... -> 2s.
+			current = current * 3 / 2
+			if current > maxIdleInterval {
+				current = maxIdleInterval
+			}
+			if base > current {
+				current = base
+			}
+		}
+		return current
+	}
 
 	for {
 		select {
-		case <-timer.C:
+		case <-events:
 			if m.IsPaused() {
-				// No native reads while paused (P1); wake at the
-				// base interval to notice resume/expiry.
-				current = m.baseInterval
-				timer.Reset(current)
+				resetTimer(delay(false))
 				continue
 			}
 			changed := m.checkClipboard()
-			m.mu.RLock()
-			base := m.baseInterval
-			m.mu.RUnlock()
-			if changed {
-				current = base
-			} else if current < base {
-				current = base
-			} else {
-				// Adaptive backoff while idle (P1): 300ms -> ... -> 2s.
-				current = current * 3 / 2
-				if current > maxIdleInterval {
-					current = maxIdleInterval
-				}
-				if base > current {
-					current = base
-				}
+			resetTimer(delay(changed))
+
+		case <-timer.C:
+			if m.IsPaused() {
+				resetTimer(delay(false))
+				continue
 			}
-			timer.Reset(current)
+			changed := m.checkClipboard()
+			resetTimer(delay(changed))
 
 		case <-m.stopChan:
 			return
@@ -458,6 +535,7 @@ func (m *Monitor) handleImage(data []byte, imageType, programmaticHash string) {
 		Type:      TypeImage,
 		Content:   fmt.Sprintf("Image (%d bytes)", len(data)),
 		ImageData: base64Data,
+		ImageSize: int64(len(data)),
 		ImageType: imageType,
 		Hash:      hashStr,
 	}

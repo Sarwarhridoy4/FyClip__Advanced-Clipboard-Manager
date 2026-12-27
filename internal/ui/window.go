@@ -3,6 +3,7 @@ package ui
 
 import (
 	"fmt"
+	"image/color"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -131,6 +132,18 @@ func NewMainWindow(window fyne.Window, app fyne.App, manager *clipboard.Manager)
 	// Create quick panel
 	mw.quickPanel = NewQuickPanel(manager, window, mw.onQuickPaste)
 
+	// Double-click a row copies it (Phase 3), mirroring Enter.
+	mw.list.SetOnDoubleTap(func(index int) {
+		mw.manager.SetSelected(index)
+		mw.list.RefreshItem(index)
+		if mw.preview != nil {
+			mw.preview.Refresh()
+		}
+		if mw.toolbar != nil {
+			mw.toolbar.onCopy()
+		}
+	})
+
 	// Feedback routing (U9): foreground messages go to the status
 	// bar transiently instead of OS notifications; deletions arm
 	// the status-bar Undo button.
@@ -170,24 +183,33 @@ func (mw *MainWindow) SplitOffset() float64 {
 	return mw.splitOffset
 }
 
+// splitSwitchWidth: below this window width the list/preview panes
+// stack vertically (U2 build-time choice, Phase 3 live switching).
+const splitSwitchWidth = 700
+
 // Build constructs the UI layout
 func (mw *MainWindow) Build() fyne.CanvasObject {
 	// Split between list and preview. On narrow windows stack them
-	// vertically instead of squeezing both panes side by side (U2).
-	var split *container.Split
-	if mw.window != nil && mw.window.Canvas() != nil && mw.window.Canvas().Size().Width > 0 && mw.window.Canvas().Size().Width < 700 {
-		split = container.NewVSplit(
-			mw.list.Build(),
-			mw.preview.Build(),
-		)
+	// vertically instead of squeezing both panes side by side (U2);
+	// the splitSwitcher re-decides live on resize (Phase 3) instead
+	// of only at build time.
+	listObj := mw.list.Build()
+	previewObj := mw.preview.Build()
+	vertical := mw.window != nil && mw.window.Canvas() != nil &&
+		mw.window.Canvas().Size().Width > 0 &&
+		mw.window.Canvas().Size().Width < splitSwitchWidth
+
+	var active *container.Split
+	if vertical {
+		active = container.NewVSplit(listObj, previewObj)
 	} else {
-		split = container.NewHSplit(
-			mw.list.Build(),
-			mw.preview.Build(),
-		)
+		active = container.NewHSplit(listObj, previewObj)
 	}
-	split.SetOffset(mw.splitOffset)
-	mw.split = split
+	active.SetOffset(mw.splitOffset)
+	mw.split = active
+	switcher := newSplitSwitcher(listObj, previewObj, active, vertical, func(s *container.Split) {
+		mw.split = s
+	})
 
 	// Main layout
 	content := container.NewBorder(
@@ -198,7 +220,7 @@ func (mw *MainWindow) Build() fyne.CanvasObject {
 		),
 		nil,
 		nil,
-		split,
+		switcher,
 	)
 
 	// Setup keyboard shortcuts
@@ -489,12 +511,16 @@ func (mw *MainWindow) SetThemeChangeHandler(handler func(themeName string)) {
 // the toolbar to the app layer, which persists it to config and
 // applies live effects.
 type SettingsValues struct {
-	Theme              string
-	StartMinimized     bool
-	EnableNotifications bool
+	Theme                string
+	StartMinimized       bool
+	EnableNotifications  bool
 	MonitoringIntervalMS int
-	PauseSeconds       int
-	MaxHistory         int
+	PauseSeconds         int
+	MaxHistory           int
+	// AutoSaveInterval: debounced-save delay in seconds (Phase 3).
+	AutoSaveSeconds int
+	// GlobalHotkey: Ctrl+Shift+V Quick Panel toggle (Phase 3).
+	GlobalHotkey bool
 }
 
 // SetSettingsHandler registers the app-layer settings applier.
@@ -519,3 +545,93 @@ func (mw *MainWindow) ShowQuickPanel() {
 		mw.quickPanel.Show()
 	}
 }
+
+// splitSwitcher owns the list/preview split and rebuilds it with
+// the opposite orientation when the window width crosses
+// splitSwitchWidth during a live resize (Phase 3; previously the
+// orientation was chosen once at build time). The two pane objects
+// are created once and reparented into the fresh split; the split
+// offset carries over.
+type splitSwitcher struct {
+	widget.BaseWidget
+	leading    fyne.CanvasObject
+	trailing   fyne.CanvasObject
+	current    *container.Split
+	vertical   bool
+	onSwitch   func(*container.Split)
+}
+
+func newSplitSwitcher(leading, trailing fyne.CanvasObject, current *container.Split, vertical bool, onSwitch func(*container.Split)) *splitSwitcher {
+	s := &splitSwitcher{
+		leading:  leading,
+		trailing: trailing,
+		current:  current,
+		vertical: vertical,
+		onSwitch: onSwitch,
+	}
+	s.ExtendBaseWidget(s)
+	return s
+}
+
+func (s *splitSwitcher) switchTo(vertical bool) {
+	if vertical == s.vertical || s.current == nil {
+		return
+	}
+	offset := s.current.Offset
+	var next *container.Split
+	if vertical {
+		next = container.NewVSplit(s.leading, s.trailing)
+	} else {
+		next = container.NewHSplit(s.leading, s.trailing)
+	}
+	next.SetOffset(offset)
+	s.current = next
+	s.vertical = vertical
+	if s.onSwitch != nil {
+		s.onSwitch(next)
+	}
+	// The canvas object tree caches renderer Objects(); refresh
+	// after this layout pass so the fresh split enters the tree.
+	// Deferred via fyne.Do to avoid reentrant refresh inside Layout.
+	fyne.Do(func() { s.Refresh() })
+}
+
+func (s *splitSwitcher) CreateRenderer() fyne.WidgetRenderer {
+	return &splitSwitcherRenderer{s: s}
+}
+
+type splitSwitcherRenderer struct{ s *splitSwitcher }
+
+func (sr *splitSwitcherRenderer) Layout(size fyne.Size) {
+	if size.Width > 0 {
+		sr.s.switchTo(size.Width < splitSwitchWidth)
+	}
+	if sr.s.current != nil {
+		sr.s.current.Resize(size)
+		sr.s.current.Move(fyne.NewPos(0, 0))
+	}
+}
+
+func (sr *splitSwitcherRenderer) MinSize() fyne.Size {
+	if sr.s.current == nil {
+		return fyne.NewSize(0, 0)
+	}
+	return sr.s.current.MinSize()
+}
+
+func (sr *splitSwitcherRenderer) Refresh() {
+	if sr.s.current != nil {
+		sr.s.current.Refresh()
+	}
+}
+
+func (sr *splitSwitcherRenderer) BackgroundColor() color.Color { return color.Transparent }
+
+func (sr *splitSwitcherRenderer) Objects() []fyne.CanvasObject {
+	if sr.s.current == nil {
+		return nil
+	}
+	return []fyne.CanvasObject{sr.s.current}
+}
+
+func (sr *splitSwitcherRenderer) Destroy() {}
