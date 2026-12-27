@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Simplified Date Filtering**: Replaced custom calendar widget with straightforward From/To date inputs in YYYY-MM-DD format
 
 ### Fixed
+- Fixed release binaries refusing to start on pre-Haswell CPUs ("CPU ISA level is lower than required"): the release workflow now builds on Ubuntu 22.04 (baseline x86-64) instead of `ubuntu-latest` (26.04, which marks cgo binaries x86-64-v3), pins `GOAMD64=v1` / `-march=x86-64`, `build.sh` no longer bundles glibc into the AppImage, and CI verifies with `readelf` that no release binary or bundled library requires above x86-64-v1.
 - **Quick Paste Keyboard Handling**: Navigation keys no longer fall through to main list when quick paste popup is open
 - **Clipboard Image Limits**: Reject oversized image dimensions before thumbnail generation and preview decoding
 - **Bounded Clipboard Reads**: Limit Linux clipboard subprocess output and reject oversized monitored text, image, and HTML payloads

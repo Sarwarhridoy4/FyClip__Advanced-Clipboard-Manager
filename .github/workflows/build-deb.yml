@@ -6,6 +6,9 @@ on:
     tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]
+  # Manual runs build both artifacts without publishing (the release
+  # step is tag-only), so a release change can be test-run pre-tag.
+  workflow_dispatch:
 
 # The release step creates a GitHub Release and uploads the .deb;
 # without contents:write the token is read-only and the upload
@@ -15,7 +18,18 @@ permissions:
 
 jobs:
   build-deb:
-    runs-on: ubuntu-latest
+    # Pinned to the oldest LTS runner, NOT ubuntu-latest: latest is now
+    # Ubuntu 26.04, whose toolchain marks cgo binaries x86-64-v3, and
+    # glibc refuses to start those on pre-Haswell CPUs ("CPU ISA level
+    # is lower than required"). 22.04 builds baseline x86-64 (v1) with
+    # glibc 2.35 symbols, maximizing hardware/distro compatibility.
+    runs-on: ubuntu-22.04
+
+    # Defense in depth with the runner pin: baseline ISA for both the
+    # AppImage (build.sh) and .deb (debian/rules) Go builds.
+    env:
+      GOAMD64: "v1"
+      CGO_CFLAGS: "-march=x86-64 -mtune=generic"
     
     steps:
     - name: Checkout code
@@ -55,6 +69,27 @@ jobs:
       run: |
         ./build-deb.sh ${{ steps.get_version.outputs.version }}
         
+    # Guard against ISA creep: fail the release if the AppImage binary,
+    # any bundled library, or the .deb binary requires above baseline
+    # x86-64 (v1) - glibc would refuse to start it on older CPUs.
+    - name: Verify baseline x86-64 ISA level
+      run: |
+        fail=0
+        check() {
+          if readelf -n "$1" 2>/dev/null | grep -Eq 'x86-64-v[234]'; then
+            echo "::error::$1 requires above x86-64-v1:"
+            readelf -n "$1" 2>/dev/null | grep -i 'x86 feature' -A2 || true
+            fail=1
+          fi
+        }
+        check "$(find dist/work -path '*FyClip.AppDir/usr/bin/fyclip' | head -n 1)"
+        for lib in $(find dist/work -path '*FyClip.AppDir/usr/lib/*' -type f); do check "$lib"; done
+        mkdir -p /tmp/fyclip-deb-check
+        dpkg-deb -x dist/*.deb /tmp/fyclip-deb-check
+        check /tmp/fyclip-deb-check/usr/bin/fyclip
+        if [ "$fail" = 0 ]; then echo "All release binaries are baseline x86-64 (v1)."; fi
+        exit "$fail"
+
     - name: Upload Debian package artifact
       uses: actions/upload-artifact@v4
       with:
