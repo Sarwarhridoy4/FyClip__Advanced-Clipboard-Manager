@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Quick Paste from System Tray**: Added Quick Paste option to system tray menu for fast access while app is running
 - **Equal-Width Toolbar Buttons**: Toolbar rows now use grid layout so buttons share equal width
 - **Simplified Date Filtering**: Replaced custom calendar widget with straightforward From/To date inputs in YYYY-MM-DD format
+- **Tests CI Workflow**: New `Tests` workflow (`go vet`, build, `go test` under Xvfb, targeted race-detector runs) on pull requests to `production` — previously no checks ran for `production` PRs
+- **Documentation Updates**: README/CHANGELOG/`PERFORMANCE_SUGGESTIONS.md`/`IMPROVEMENT.md` brought in line with the merged fixes; in-app About/Features dialogs no longer advertise a global Ctrl+Shift+V hotkey (Quick Panel is F1-while-focused or tray) and single-source the app version from `internal/version`
 
 ### Fixed
 - **Quick Paste Keyboard Handling**: Navigation keys no longer fall through to main list when quick paste popup is open
@@ -28,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Regex Cache Limits**: Bound regex pattern length and cache growth
 - **Linux Packaging**: Correct hicolor icon paths and install only screenshots that exist in the source tree
 - **Build Version Metadata**: Pass version and build-time values through the correct Go linker variable names
+- **Audit Bug Fixes (IMPROVEMENT.md §2, PR #115)**: Pin/copy-count changes are now reliably persisted (dirty-flag generation tracking); `BulkDelete`/`DeleteMultiple` remove exactly the selected items in one pass instead of deleting through a stale index map; `GetItem`/`GetSelected` no longer mutate state under a read lock (data race, and scrolling counted as LRU use); case-sensitive and regex search now match against the original-case content; the Pause button actually resumes monitoring; the toolbar theme choice is detected correctly and persisted to `config.json`; image preview no longer overlays info text on the image; Unicode-unsafe byte truncation fixed in search and the Quick Panel
+- **Keyboard Focus**: Removed the 100ms focus-stealing goroutine and `FocusLost` self-refocus that swallowed characters typed into the Search entry; keyboard focus is restored explicitly after a list selection
+- **Date Filter Validation**: Malformed `YYYY-MM-DD` input now shows an error instead of silently clearing the filter; the Settings dialog offers the actual current history limit instead of defaulting to 1000
 
 ### Security
 - Keep legacy storage encryption keys intact instead of replacing them without re-encrypting the saved history

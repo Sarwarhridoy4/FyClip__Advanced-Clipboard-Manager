@@ -135,6 +135,85 @@ Uses `utf8.Valid(data)` instead of `utf8.ValidString(string(data))`, avoiding a 
 
 ---
 
+## Additional Implemented Changes (IMPROVEMENT.md audit follow-up, PR #115)
+
+Supersedes/fixes items 10–11 in part. No new benchmark numbers were recorded for these (the `Tests`
+workflow runs correctness + race tests, not benchmarks — re-measure with the commands at the top of
+this file on your hardware; the baseline table above remains the reference).
+
+### 14. One-pass bulk delete — O(n), replaces O(n·k) + stale-index loop ✅
+
+**File:** `internal/clipboard/manager.go` (`deleteByIDsLocked`, `BulkDelete`, `DeleteMultiple`)
+
+Bulk removal previously called `removeAtIndex` per item: each call shifts the slice and marks every
+following index modified (O(n) per removal), and the next `idIndexMap` lookup used stale indices, so
+multi-delete could remove the wrong items (IMPROVEMENT.md B4). Now IDs are collected into a set and
+history is filtered in a single pass reusing the backing array, with one index rebuild. `DeleteMultiple`'s
+leftover O(n²) bubble sort is gone. `updateFilteredLocked` lets bulk ops rebuild the filtered view
+before releasing the lock.
+
+### 15. Read-pure item access — no per-render mutation ✅
+
+**File:** `internal/clipboard/manager.go` (`GetItem`, `GetSelected`, `SetSelected`)
+
+`GetItem`/`GetSelected` previously wrote `LastAccessed` (plus a map lookup) on *every* call — i.e. per
+rendered list row — mutating shared state under a read lock (B5). Reads are now pure copies; the LRU
+timestamp is touched only on genuine use: selection (`SetSelected`, write lock) and copy
+(`incrementCopyCount`).
+
+### 16. Search cache pre-built at capture/load; substring = one `strings.Contains` ✅
+
+**Files:** `internal/clipboard/manager.go` (`AddItem`, `loadHistory`), `internal/clipboard/search.go`
+
+The lower-cased `searchContent` cache is now built in `AddItem`/`loadHistory` instead of lazily on the
+first keystroke (which lower-cased the whole history then). Case-insensitive substring search is a
+single `strings.Contains(loweredContent, strings.ToLower(query))` — replacing the per-position
+`EqualFold` byte-slicing scan from item 10 (which could also split UTF-8 runes). Case-sensitive, fuzzy
+and regex modes now correctly run against the original-case content (item 10's approach searched the
+lowered cache, breaking case-sensitive matching, B6).
+
+### 17. Regex cache: read-lock fast path, match outside the lock, UTF-8-safe truncation ✅
+
+**File:** `internal/clipboard/search.go` (`searchWithRegex`, `truncateRunesSafeBytes`)
+
+Cache hits take `RLock` and `MatchString` runs after unlocking (previously a write lock was held for
+the whole match, serialising searches). Input truncation to 10,000 bytes now backs off to a valid
+UTF-8 boundary instead of slicing mid-rune.
+
+### 18. `updateFiltered` — day boundaries hoisted out of the match closure ✅
+
+**File:** `internal/clipboard/manager.go` (`updateFilteredLocked`)
+
+`startOfDay`/`endOfDay` were recomputed for every item on every filter pass; they are now computed
+once per pass when a date filter is active.
+
+### 19. Save generation counter — dirty flag can't be lost mid-save ✅
+
+**File:** `internal/clipboard/manager.go` (`markDirtyLocked`, `saveHistoryNow`)
+
+Completes item 4's dirty-flag design: every mutator (including pin/copy-count paths that previously
+skipped setting `dirty`, B3) goes through `markDirtyLocked()`, and `saveHistoryNow` only clears
+`dirty` if the generation is unchanged since its snapshot — a change made during the save stays dirty
+and is persisted by the next save.
+
+### 20. Preview renders markdown once; quick-paste resolves by ID ✅
+
+**Files:** `internal/ui/preview.go` (`showText`), `internal/ui/window.go` (`onQuickPaste`)
+
+Text preview previously called `setMarkdown` (full parse) twice per selection; the footer is now
+appended before the single parse. `onQuickPaste` previously copied the entire filtered history via
+`GetFiltered()` to find one item; it now uses `FindIndexByID`.
+
+### Still open (see IMPROVEMENT.md §4)
+
+Monitor polling cost (P1 — up to ~5 helper execs + full-content hashing every 300ms while idle on
+Linux), `DisplayText` full-content sanitisation per row (P5), synchronous thumbnail generation at
+capture/load (P6), whole-history `json.Marshal` + per-save re-validation in `Storage.Save` (P8),
+per-capture regex recompilation in `AutoDetectCategory` (P9), and the dead `CheckMemoryPressure`
+helper (no callers) all remain as documented in `IMPROVEMENT.md`.
+
+---
+
 ## Suggested Priority Order (status)
 
 1. ✅ `trimHistory` sort.Slice + batch removal — biggest win for `AddItem` under load
@@ -150,6 +229,13 @@ Uses `utf8.Valid(data)` instead of `utf8.ValidString(string(data))`, avoiding a 
 11. ✅ Case-insensitive substring without `strings.ToLower(content)` — lower alloc in search
 12. ✅ `updateFiltered` single slice reset — minor alloc reduction
 13. ✅ `SafeString` `utf8.Valid(data)` — avoids `[]byte`→`string` conversion
+14. ✅ One-pass bulk delete (`deleteByIDsLocked`) — O(n) + fixes stale-index deletions
+15. ✅ Read-pure `GetItem`/`GetSelected` — no per-render write/map lookup, race-free reads
+16. ✅ Search cache pre-built at capture/load; case-insensitive search = one `strings.Contains`
+17. ✅ Regex cache RLock fast path + match outside lock + UTF-8-safe truncation
+18. ✅ `updateFiltered` day-boundary hoist
+19. ✅ Save generation counter (`markDirtyLocked`) — pin/copy-count persistence, no lost dirty flag
+20. ✅ Preview single markdown parse; `onQuickPaste` by-ID lookup (no full-history copy)
 
 ---
 
@@ -157,5 +243,7 @@ Uses `utf8.Valid(data)` instead of `utf8.ValidString(string(data))`, avoiding a 
 
 - `internal/clipboard/manager.go` — `AddItem` (dirty flag), `trimHistory` (sort.Slice), `updateFiltered` (sort.Slice + single reset), `removeAtIndex` (dirty flag), `ClearUnpinned` (dirty flag), `saveHistoryNow` (dirty skip), `CheckMemoryPressure` (intervals), `FilteredSeq` (new), `Iter` (new)
 - `internal/clipboard/storage.go` — `compress` (gzip pool), `decompress` (gzip pool), pool declarations
-- `internal/clipboard/search.go` — regex cache LRU with `regexOrder`, `searchWithRegex` (goroutine removal), `searchWithSubstring` (allocation-free case-insensitive)
+- `internal/clipboard/search.go` — regex cache with `regexOrder` eviction; `searchWithRegex` (goroutine removal, RLock fast path, match outside the lock, UTF-8-safe truncation); `searchWithSubstring` (lowered-cache `strings.Contains`)
 - `internal/clipboard/validation.go` — `SafeString` (`utf8.Valid(data)`)
+- `internal/clipboard/manager.go` (follow-up) — `deleteByIDsLocked`/`BulkDelete`/`DeleteMultiple` one-pass filter; pure `GetItem`/`GetSelected` + LRU touch in `SetSelected`; `updateFilteredLocked` (day-boundary hoist); `markDirtyLocked` + save generation counter; `PrepareForSearch` in `AddItem`/`loadHistory`
+- `internal/ui/preview.go` / `internal/ui/window.go` (follow-up) — single markdown parse in `showText`; `onQuickPaste` via `FindIndexByID`

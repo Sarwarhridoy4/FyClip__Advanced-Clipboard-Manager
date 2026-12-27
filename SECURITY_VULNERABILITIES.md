@@ -4,7 +4,7 @@
 
 **Scope:** Go application source, updater, local persistence, backup import, clipboard parsing, and UI preview paths.
 
-**Method:** Manual source review and targeted static searches. No dynamic tests or external dependency audit were run.
+**Method:** Manual source review and targeted static searches. No dynamic tests or external dependency audit were run at review time. *(Follow-up §2 bug-fix pass — 2026-12-27: `go vet`/`go test` and targeted `-race` runs are now exercised by the `Tests` CI workflow; no dependency audit (`govulncheck`) has been run yet.)*
 
 ## Current remediation status
 
@@ -30,7 +30,7 @@ The previous version of this document described 19 issues as fixed, but multiple
 
 9. **Backup schema validation was too weak — Medium (CWE-20).** Backup restore accepted any non-empty version/checksum and checked only item IDs and types. It now enforces the supported version, checksum shape, item-count and per-item validations before restoring. Backup inspection and import also use bounded reads.
 
-10. **Regex cache could grow without limit — Medium (CWE-400).** Arbitrary search patterns were retained indefinitely. Patterns over 1,000 bytes bypass compilation, and the cache is reset when it reaches 128 entries.
+10. **Regex cache could grow without limit — Medium (CWE-400).** Arbitrary search patterns were retained indefinitely. Patterns over 1,000 bytes bypass compilation, and the oldest entry is evicted when the cache reaches 128 entries. *(Updated in the §2 fix pass: cache hits now take the read lock and matching runs against the original-case content outside the lock; pattern truncation is UTF-8-safe.)*
 
 11. **Weakly bounded clipboard item fields — Medium (CWE-20).** Restored items now pass `ValidateItem`, which checks type-specific input and enforces the content-size limit across all item types.
 
@@ -46,7 +46,7 @@ The previous version of this document described 19 issues as fixed, but multiple
 
 4. **Windows/Linux/macOS installation paths need platform review.** This was a source-only review; platform-specific command execution, package-manager behavior, macOS mount parsing, and Windows installer behavior have not been exercised on their target operating systems.
 
-5. **No automated verification or dependency vulnerability scan was run.** Review changes have not been validated with tests, cross-compilation, `govulncheck`, or a dependency audit.
+5. **No automated verification or dependency vulnerability scan was run.** Review changes have not been validated with tests, cross-compilation, `govulncheck`, or a dependency audit. *(Partially updated: the `Tests` CI workflow (`.github/workflows/test.yml`) now runs `go vet`/`go test` plus race-detector tests on PRs to `production`, but `govulncheck`/dependency scanning is still not wired up.)*
 
 6. **Native clipboard libraries may allocate before monitor limits apply — Low/Medium (CWE-400).** The in-process clipboard backend returns an already allocated byte slice, so the monitor can stop further processing but cannot cap allocation inside that dependency. The subprocess fallback does have an output cap.
 
