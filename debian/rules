@@ -1,5 +1,15 @@
 #!/usr/bin/make -f
 
+include /usr/share/dpkg/architecture.mk
+
+# Baseline x86-64 (v1) for the packaged binary: newer toolchains default
+# to -march=x86-64-v3, and glibc then refuses to start the binary on
+# pre-Haswell CPUs ("CPU ISA level is lower than required").
+export GOAMD64 := v1
+ifeq ($(DEB_HOST_ARCH),amd64)
+export CGO_CFLAGS := -march=x86-64 -mtune=generic
+endif
+
 %:
 	dh $@
 

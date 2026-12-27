@@ -447,6 +447,15 @@ main() {
     log_info "Building FyClip binary with Go..."
     local build_time="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
     local build_ldflags="-s -w -X github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/internal/version.Version=${VERSION} -X github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/internal/version.BuildTime=${build_time}"
+
+    # Baseline x86-64 (v1) for release binaries: newer toolchains default
+    # to -march=x86-64-v3, and glibc then refuses to start the binary on
+    # pre-Haswell CPUs ("CPU ISA level is lower than required").
+    # GOAMD64=v1 is the same baseline for Go code.
+    export GOAMD64=v1
+    if [ "${ARCH}" = "amd64" ]; then
+        export CGO_CFLAGS="${CGO_CFLAGS:--march=x86-64 -mtune=generic}"
+    fi
     go build -ldflags "${build_ldflags}" -o "${WORK_DIR}/bin/${BIN_NAME}" .
     chmod +x "${WORK_DIR}/bin/${BIN_NAME}"
     BIN_PATH="${WORK_DIR}/bin/${BIN_NAME}"
@@ -552,16 +561,19 @@ EOF
     sed -i -E "s|^Exec=.*|Exec=AppRun|" "${APPDIR}/${APP_ID}.desktop"
     sed -i -E "s|^Icon=.*|Icon=${APP_ID}|" "${APPDIR}/${APP_ID}.desktop"
 
-    # Bundle runtime dependencies for broad compatibility with older distros.
-    # Bundle as many shared libraries as possible (including glibc family) so
-    # the AppImage runs on older systems. Only skip the dynamic linker and
-    # linux-vdso which cannot be bundled.
+    # Bundle runtime dependencies for broad compatibility with older distros,
+    # EXCEPT the glibc family, which must come from the host system: a bundled
+    # libc built on a newer distro fatals at startup on older CPUs ("CPU ISA
+    # level is lower than required") and breaks host NSS/locale handling.
+    # This matches linuxdeploy's blacklist. The dynamic linker and vDSO
+    # likewise cannot be bundled.
     mkdir -p "${APPDIR}/usr/lib"
     ldd "${BIN_PATH}" 2>/dev/null | awk '/=> \// {print $3}' | \
         while read -r lib; do
-            # Skip dynamic linker and vDSO (kernel-provided, cannot be bundled)
-            case "${lib}" in
-                */ld-linux*.so*|linux-vdso.so.1)
+            # Skip the glibc family (host-provided; see comment above) and
+            # the dynamic linker / vDSO, which cannot be bundled.
+            case "$(basename "${lib}")" in
+                ld-linux*.so*|libc.so.*|libc-*.so|libm.so.*|libpthread.so.*|libdl.so.*|librt.so.*|libutil.so.*|libnsl.so.*|libnss_*.so*|libresolv.so.*|libanl.so.*|libthread_db.so.*|libmemusage.so|libBrokenLocale.so.*|libSegFault.so|libpcprofile.so|linux-vdso.so.1)
                     ;;
                 *)
                     if [ -f "${lib}" ]; then
