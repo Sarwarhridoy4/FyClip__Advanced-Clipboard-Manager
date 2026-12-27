@@ -19,21 +19,51 @@ import (
 	"github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/internal/clipboard"
 )
 
-// forcedVariantTheme is a custom theme that wraps the default theme
-// but forces a specific variant (light or dark) instead of following system preference.
-type forcedVariantTheme struct {
+// ForcedVariantTheme wraps the default theme but forces a specific
+// variant (light or dark) instead of following system preference.
+//
+// This is the single shared definition (B7): it previously existed in
+// both internal/app and internal/ui, and the toolbar tried to detect
+// it via an interface with an unexported method that neither copy
+// satisfied — so the theme button always read "System". Detection now
+// asserts this concrete type (see themeNameForTheme).
+type ForcedVariantTheme struct {
 	fyne.Theme
 	variant fyne.ThemeVariant
 }
 
+// NewForcedVariantTheme returns a ForcedVariantTheme for the variant.
+func NewForcedVariantTheme(variant fyne.ThemeVariant) ForcedVariantTheme {
+	return ForcedVariantTheme{
+		Theme:   theme.DefaultTheme(),
+		variant: variant,
+	}
+}
+
 // Color overrides the default Color method to return colors for the forced variant.
-func (f forcedVariantTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
+func (f ForcedVariantTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
 	return f.Theme.Color(name, f.variant)
 }
 
 // Variant returns the forced theme variant.
-func (f forcedVariantTheme) Variant() fyne.ThemeVariant {
+func (f ForcedVariantTheme) Variant() fyne.ThemeVariant {
 	return f.variant
+}
+
+// themeNameForTheme maps the app's current theme to "Light", "Dark" or
+// "System". Only an explicit ForcedVariantTheme counts as Light/Dark;
+// the default theme follows the OS and reports "System" regardless of
+// the variant it currently resolves to.
+func themeNameForTheme(current fyne.Theme) string {
+	if forced, ok := current.(ForcedVariantTheme); ok {
+		switch forced.Variant() {
+		case theme.VariantLight:
+			return "Light"
+		case theme.VariantDark:
+			return "Dark"
+		}
+	}
+	return "System"
 }
 
 // Toolbar provides action buttons.
@@ -56,6 +86,11 @@ type Toolbar struct {
 	themeMenu      *fyne.Menu
 	sortBtn        *widget.Button
 	dateFilterBtn  *widget.Button
+
+	// onThemeChanged, if set, is called with "Light"/"Dark"/"System"
+	// whenever the user picks a theme, so the app layer can persist
+	// the choice to config (B7). Set via MainWindow.SetThemeChangeHandler.
+	onThemeChanged func(themeName string)
 }
 
 // NewToolbar creates a new toolbar.
@@ -178,27 +213,7 @@ func (t *Toolbar) updateThemeButton() {
 		return
 	}
 
-	currentThemeObj := settings.Theme()
-
-	// Determine current theme variant by checking colors
-	// Default to system
-	selected := "System"
-
-	if currentThemeObj != nil {
-		// Check if it's our custom forced variant theme
-		if fvt, ok := currentThemeObj.(interface{ variant() fyne.ThemeVariant }); ok {
-			v := fvt.variant()
-			switch v {
-			case theme.VariantLight:
-				selected = "Light"
-			case theme.VariantDark:
-				selected = "Dark"
-			}
-		} else {
-			// For other themes, default to System (follows system preference)
-			selected = "System"
-		}
-	}
+	selected := themeNameForTheme(settings.Theme())
 
 	if t.themeBtn != nil {
 		t.themeBtn.SetText(selected)
@@ -255,26 +270,29 @@ func (t *Toolbar) setTheme(themeName string) {
 
 	switch themeName {
 	case "Light":
-		settings.SetTheme(forcedVariantTheme{
-			Theme:   theme.DefaultTheme(),
-			variant: theme.VariantLight,
-		})
+		settings.SetTheme(NewForcedVariantTheme(theme.VariantLight))
 		ShowNotification(t.app, "Theme set to Light")
 	case "Dark":
-		settings.SetTheme(forcedVariantTheme{
-			Theme:   theme.DefaultTheme(),
-			variant: theme.VariantDark,
-		})
+		settings.SetTheme(NewForcedVariantTheme(theme.VariantDark))
 		ShowNotification(t.app, "Theme set to Dark")
 	case "System":
 		// Reset to default theme to follow system preference
 		settings.SetTheme(theme.DefaultTheme())
 		ShowNotification(t.app, "Theme set to System (follows OS)")
+	default:
+		return
+	}
+
+	// Persist the choice (via the app layer) so it survives restart (B7).
+	if t.onThemeChanged != nil {
+		t.onThemeChanged(themeName)
 	}
 
 	// Update button appearance
 	t.updateThemeButtonIcon(themeName)
-	t.themeBtn.SetText(themeName)
+	if t.themeBtn != nil {
+		t.themeBtn.SetText(themeName)
+	}
 }
 
 // updateThemeButtonIcon updates the theme button icon based on current selection
@@ -416,8 +434,20 @@ func (t *Toolbar) onFilterByDate() {
 		toEntry.SetText(to.Format("2006-01-02"))
 	}
 
+	errLabel := widget.NewLabel("")
+	errLabel.Hide()
+
 	applyBtn := widget.NewButton("Apply", func() {
-		from, to := parseDateRange(fromEntry.Text, toEntry.Text)
+		from, to, err := parseDateRange(fromEntry.Text, toEntry.Text)
+		if err != nil {
+			// Previously a parse error silently cleared the filter
+			// and reported "Date filter cleared". Surface it instead.
+			errLabel.SetText("Invalid date — please use YYYY-MM-DD")
+			errLabel.Show()
+			ShowNotification(t.app, "Invalid date format (expected YYYY-MM-DD)")
+			return
+		}
+		errLabel.Hide()
 		if from.IsZero() && to.IsZero() {
 			t.manager.ClearDateFilter()
 			ShowNotification(t.app, "Date filter cleared")
@@ -449,6 +479,7 @@ func (t *Toolbar) onFilterByDate() {
 	buttons := container.NewHBox(applyBtn, clearBtn)
 	content := container.NewVBox(
 		widget.NewLabel("Enter dates as YYYY-MM-DD"),
+		errLabel,
 		fromRow,
 		toRow,
 		buttons,
@@ -458,31 +489,37 @@ func (t *Toolbar) onFilterByDate() {
 	t.updateDateFilterButton()
 }
 
-func parseDateRange(fromText, toText string) (time.Time, time.Time) {
+// parseDateRange parses the YYYY-MM-DD from/to entries. An empty entry
+// yields a zero time (open-ended bound); a malformed entry is an error
+// so the caller can tell the user instead of silently clearing the
+// filter.
+func parseDateRange(fromText, toText string) (time.Time, time.Time, error) {
 	var from, to time.Time
 	var err error
 	if fromText != "" {
 		from, err = time.Parse("2006-01-02", fromText)
 		if err != nil {
-			return time.Time{}, time.Time{}
+			return time.Time{}, time.Time{}, fmt.Errorf("invalid from date %q: %w", fromText, err)
 		}
 	}
 	if toText != "" {
 		to, err = time.Parse("2006-01-02", toText)
 		if err != nil {
-			return time.Time{}, time.Time{}
+			return time.Time{}, time.Time{}, fmt.Errorf("invalid to date %q: %w", toText, err)
 		}
 	}
 	if from.After(to) && !from.IsZero() && !to.IsZero() {
 		from, to = to, from
 	}
-	return from, to
+	return from, to, nil
 }
 
 func (t *Toolbar) onPause() {
+	// B2: both branches previously paused for 5 minutes, so once
+	// paused the "Resume" button could never actually resume.
 	if t.manager.IsMonitoringPaused() {
-		t.manager.PauseMonitoringFor(5 * time.Minute)
-		ShowNotification(t.app, "Clipboard monitoring paused for 5 minutes")
+		t.manager.ResumeMonitoring()
+		ShowNotification(t.app, "Clipboard monitoring resumed")
 	} else {
 		t.manager.PauseMonitoringFor(5 * time.Minute)
 		ShowNotification(t.app, "Clipboard monitoring paused for 5 minutes")
@@ -831,12 +868,22 @@ func (t *Toolbar) showAddSnippetDialog() {
 // onSettings opens settings dialog
 func (t *Toolbar) onSettings() {
 	options := []string{"100", "500", "1000"}
-	radio := widget.NewRadioGroup(options, nil)
 	current := strconv.Itoa(t.manager.GetMaxHistory())
-	radio.SetSelected(current)
-	if radio.Selected == "" {
-		radio.SetSelected("1000")
+	// B10: if the current limit is not one of the presets (e.g. it was
+	// reduced by memory-pressure handling), offer it as an option
+	// instead of silently pretending it is "1000".
+	found := false
+	for _, o := range options {
+		if o == current {
+			found = true
+			break
+		}
 	}
+	if !found {
+		options = append(options, current)
+	}
+	radio := widget.NewRadioGroup(options, nil)
+	radio.SetSelected(current)
 
 	content := container.NewVBox(
 		widget.NewLabel("Maximum unpinned history items"),

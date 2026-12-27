@@ -4,10 +4,10 @@ package app
 import (
 	_ "embed"
 	"fmt"
-	"image/color"
 	"log"
 	"os"
 	"runtime"
+	"strings"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
@@ -24,23 +24,6 @@ var iconICO []byte
 
 //go:embed assets/icon.png
 var iconPNG []byte
-
-// forcedVariantTheme is a custom theme that wraps the default theme
-// but forces a specific variant (light or dark) instead of following system preference.
-type forcedVariantTheme struct {
-	fyne.Theme
-	variant fyne.ThemeVariant
-}
-
-// Color overrides the default Color method to return colors for the forced variant.
-func (f forcedVariantTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
-	return f.Theme.Color(name, f.variant)
-}
-
-// Variant returns the forced theme variant.
-func (f forcedVariantTheme) Variant() fyne.ThemeVariant {
-	return f.variant
-}
 
 // App represents the FyClip application
 type App struct {
@@ -76,17 +59,10 @@ func New() *App {
 		cfg := a.configMgr.Get()
 		switch cfg.Theme {
 		case "light":
-			// Create a custom theme that forces light variant
-			a.fyneApp.Settings().SetTheme(forcedVariantTheme{
-				Theme:   theme.DefaultTheme(),
-				variant: theme.VariantLight,
-			})
+			// Shared single definition lives in internal/ui (B7).
+			a.fyneApp.Settings().SetTheme(ui.NewForcedVariantTheme(theme.VariantLight))
 		case "dark":
-			// Create a custom theme that forces dark variant
-			a.fyneApp.Settings().SetTheme(forcedVariantTheme{
-				Theme:   theme.DefaultTheme(),
-				variant: theme.VariantDark,
-			})
+			a.fyneApp.Settings().SetTheme(ui.NewForcedVariantTheme(theme.VariantDark))
 		}
 		// "system" theme uses default theme which follows system preference (no custom theme set)
 	}
@@ -141,6 +117,23 @@ func New() *App {
 
 	// Create main UI
 	a.mainUI = ui.NewMainWindow(a.window, a.fyneApp, a.manager)
+
+	// Persist toolbar theme choices to config so they survive restart
+	// (B7: previously setTheme never wrote anywhere).
+	a.mainUI.SetThemeChangeHandler(func(themeName string) {
+		if a.configMgr == nil {
+			return
+		}
+		cfg := a.configMgr.Get()
+		if cfg == nil {
+			return
+		}
+		cfg.Theme = strings.ToLower(themeName)
+		if err := a.configMgr.Update(cfg); err != nil {
+			log.Printf("Failed to persist theme choice: %v", err)
+		}
+	})
+
 	a.window.SetContent(a.mainUI.Build())
 
 	// Setup system tray

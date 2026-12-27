@@ -2,7 +2,9 @@
 package clipboard
 
 import (
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestClearRegexCache(t *testing.T) {
@@ -64,11 +66,27 @@ func TestSearchItem(t *testing.T) {
 			want:  true,
 		},
 		{
-			name: "case sensitive - note: this has a pre-existing bug where PrepareForSearch lowercases content",
-			item: &Item{Content: "Hello World"},
+			// B6: case-sensitive search runs against the original
+			// content, so "hello" must NOT match "Hello World".
+			name:  "case sensitive - different case does not match",
+			item:  &Item{Content: "Hello World"},
 			query: "hello",
 			opts:  &SearchOptions{CaseSensitive: true},
-			want:  true, // Bug: case-sensitive doesn't work due to PrepareForSearch lowercasing
+			want:  false,
+		},
+		{
+			name:  "case sensitive - exact case matches",
+			item:  &Item{Content: "Hello World"},
+			query: "Hello",
+			opts:  &SearchOptions{CaseSensitive: true},
+			want:  true,
+		},
+		{
+			name:  "regex matches original case",
+			item:  &Item{Content: "Hello World"},
+			query: "[A-Z][a-z]+",
+			opts:  &SearchOptions{RegexEnabled: true},
+			want:  true,
 		},
 		{
 			name: "regex match",
@@ -111,6 +129,30 @@ func TestSearchWithRegexInvalidPattern(t *testing.T) {
 		t.Errorf("SearchItem() with invalid regex = %v, want false", result)
 	}
 
+	ClearRegexCache()
+}
+
+// TestSearchUnicodeSafety covers B9: multi-byte content must survive
+// case-insensitive search and regex-input truncation without producing
+// invalid UTF-8.
+func TestSearchUnicodeSafety(t *testing.T) {
+	item := &Item{Content: "Café — naïve résumé 日本語テスト"}
+	if !SearchItem(item, "CAFÉ", DefaultSearchOptions()) {
+		t.Errorf("case-insensitive unicode substring search should match")
+	}
+	if !SearchItem(item, "日本語", DefaultSearchOptions()) {
+		t.Errorf("unicode substring search should match")
+	}
+
+	long := &Item{Content: strings.Repeat("é", 6000)} // 12000 bytes, 6000 runes
+	if !SearchItem(long, "é+", &SearchOptions{RegexEnabled: true}) {
+		t.Errorf("regex search over truncated unicode content should match")
+	}
+	if got := truncateRunesSafeBytes(strings.Repeat("é", 100), 101); len(got) > 101 {
+		t.Errorf("truncateRunesSafeBytes exceeded limit: %d bytes", len(got))
+	} else if !utf8.ValidString(got) {
+		t.Errorf("truncateRunesSafeBytes produced invalid UTF-8: %q", got)
+	}
 	ClearRegexCache()
 }
 

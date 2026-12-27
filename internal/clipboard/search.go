@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // SearchOptions contains search configuration
@@ -56,87 +57,118 @@ func evictOldestRegexLocked() {
 	delete(regexCache, oldest)
 }
 
-// SearchItem searches an item with the given query and options
+// SearchItem searches an item with the given query and options.
+//
+// Matching semantics (B6): the lower-cased cache (searchContent) is only
+// used for case-insensitive substring search. Case-sensitive substring,
+// fuzzy and regex modes run against the item's original content —
+// previously everything ran against the lowered cache, so
+// case-sensitive search could never distinguish "Foo" from "foo" and a
+// regex like "[A-Z]+" could never match upper-case text.
 func SearchItem(item *Item, query string, opts *SearchOptions) bool {
 	if query == "" {
 		return true
 	}
-
-	// Get searchable content
-	searchContent := item.SearchContent()
-	if searchContent == "" && item.Content != "" {
-		item.PrepareForSearch()
-		searchContent = item.SearchContent()
-	}
-
-	if searchContent == "" {
+	if item == nil || item.Content == "" {
 		return false
 	}
+	if opts == nil {
+		opts = DefaultSearchOptions()
+	}
 
-	// Apply search based on options
 	if opts.RegexEnabled {
-		return searchWithRegex(searchContent, query)
+		return searchWithRegex(item.Content, query)
 	}
 
 	if opts.FuzzyEnabled {
-		return searchWithFuzzy(searchContent, query, opts.CaseSensitive)
+		return searchWithFuzzy(item.Content, query, opts.CaseSensitive)
 	}
 
-	// Default: substring search
-	return searchWithSubstring(searchContent, query, opts.CaseSensitive)
+	// Default: substring search.
+	if opts.CaseSensitive {
+		return searchWithSubstring(item.Content, query, true)
+	}
+
+	// Case-insensitive: use the cached lower-cased content (built at
+	// capture/load time; built lazily here only for items constructed
+	// without it, e.g. in tests).
+	lowered := item.SearchContent()
+	if lowered == "" {
+		item.PrepareForSearch()
+		lowered = item.SearchContent()
+	}
+	return searchWithSubstring(lowered, query, false)
 }
 
-// searchWithSubstring performs a basic substring search
-// Case-insensitive mode avoids allocating a lowercased copy of content
-// by scanning with strings.EqualFold instead.
+// searchWithSubstring performs a basic substring search.
+//
+// In case-insensitive mode the caller must pass already-lower-cased
+// content (SearchItem passes the item's cached searchContent); only the
+// (short) query is lower-cased here. This keeps the common path to a
+// single strings.Contains with no per-item content copy and no
+// byte-offset slicing that could split a UTF-8 rune (B9).
 func searchWithSubstring(content, query string, caseSensitive bool) bool {
-	if caseSensitive {
-		return strings.Contains(content, query)
-	}
 	if len(query) == 0 {
 		return true
 	}
-	qLower := strings.ToLower(query)
-	for i := 0; i+len(qLower) <= len(content); i++ {
-		if strings.EqualFold(content[i:i+len(qLower)], qLower) {
-			return true
-		}
+	if caseSensitive {
+		return strings.Contains(content, query)
 	}
-	return false
+	return strings.Contains(content, strings.ToLower(query))
 }
 
-// searchWithRegex performs regex-based search
+// truncateRunesSafeBytes truncates s to at most maxBytes bytes without
+// splitting a multi-byte UTF-8 sequence (B9).
+func truncateRunesSafeBytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	s = s[:maxBytes]
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+// searchWithRegex performs regex-based search against content as-is
+// (original case — see SearchItem). Matching runs outside the cache
+// lock so concurrent searches do not serialise on the cache.
 func searchWithRegex(content, pattern string) bool {
 	if len(pattern) > 1000 {
 		return strings.Contains(content, pattern)
 	}
-	regexCacheMu.Lock()
-	defer regexCacheMu.Unlock()
 
+	// Fast path: cache hit under a read lock.
+	regexCacheMu.RLock()
 	re, exists := regexCache[pattern]
+	regexCacheMu.RUnlock()
+	if exists {
+		return re.MatchString(truncateRunesSafeBytes(content, regexMaxInputLen))
+	}
 
-	if !exists {
-		if err := validateRegexPattern(pattern); err != nil {
-			return strings.Contains(content, pattern)
-		}
-		var err error
-		re, err = regexp.Compile(pattern)
-		if err != nil {
-			// If regex is invalid, fall back to substring search
-			return strings.Contains(content, pattern)
-		}
+	if err := validateRegexPattern(pattern); err != nil {
+		return strings.Contains(content, pattern)
+	}
+	compiled, err := regexp.Compile(pattern)
+	if err != nil {
+		// If regex is invalid, fall back to substring search
+		return strings.Contains(content, pattern)
+	}
+
+	regexCacheMu.Lock()
+	if existing, ok := regexCache[pattern]; ok {
+		re = existing
+	} else {
 		if len(regexCache) >= regexCacheMax {
 			evictOldestRegexLocked()
 		}
-		regexCache[pattern] = re
+		regexCache[pattern] = compiled
 		regexOrder = append(regexOrder, pattern)
+		re = compiled
 	}
+	regexCacheMu.Unlock()
 
-	if len(content) > regexMaxInputLen {
-		content = content[:regexMaxInputLen]
-	}
-
-	return re.MatchString(content)
+	return re.MatchString(truncateRunesSafeBytes(content, regexMaxInputLen))
 }
 
 var nestedQuantifierRegex = regexp.MustCompile(`\([^)]*[+*][^)]*\)[+*]`)

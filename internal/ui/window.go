@@ -3,7 +3,6 @@ package ui
 
 import (
 	"fmt"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -11,6 +10,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/internal/clipboard"
+	"github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/internal/version"
 )
 
 // MainWindow represents the main application window
@@ -37,13 +37,15 @@ type KeyHandler struct {
 // FocusGained is called when the widget gains focus
 func (kh *KeyHandler) FocusGained() {}
 
-// FocusLost is called when the widget loses focus
-func (kh *KeyHandler) FocusLost() {
-	// Re-focus immediately to keep receiving keyboard events
-	if kh.mw != nil && kh.mw.window != nil {
-		kh.mw.window.Canvas().Focus(kh)
-	}
-}
+// FocusLost is called when the widget loses focus.
+//
+// Deliberately a no-op (B1): previously this immediately refocused the
+// key handler, which fought every other widget for focus — clicking
+// into the Search entry lost focus again within a frame and typed
+// characters were swallowed. Focus is instead returned to the key
+// handler explicitly after a list selection (see onItemSelected), and
+// canvas shortcuts (Ctrl+C/F/…, F1) work regardless of focus.
+func (kh *KeyHandler) FocusLost() {}
 
 // TypedKey handles keyboard input
 func (kh *KeyHandler) TypedKey(key *fyne.KeyEvent) {
@@ -158,36 +160,24 @@ func (mw *MainWindow) Build() fyne.CanvasObject {
 	return content
 }
 
-// setupKeyHandler creates and focuses the key handler widget
+// setupKeyHandler creates and focuses the key handler widget.
+//
+// B1: this previously also spawned a goroutine ticking every 100 ms
+// that forcibly refocused the key handler whenever anything else held
+// focus. That stole focus from the Search entry (breaking typing),
+// burned a timer for the app's entire lifetime, and could never exit.
+// Keyboard navigation is now restored explicitly on list selection
+// (onItemSelected), and modifier shortcuts are canvas shortcuts that
+// do not depend on this widget holding focus.
 func (mw *MainWindow) setupKeyHandler() {
 	kh := &KeyHandler{mw: mw}
 	kh.ExtendBaseWidget(kh)
 	mw.keyHandler = kh
-	
-	// Focus the key handler so it receives keyboard events
-	mw.window.Canvas().Focus(kh)
-	
-	// Start a goroutine to periodically ensure focus is maintained
-	// This ensures keyboard shortcuts work even after clicking on other elements
-	go func() {
-		ticker := time.NewTicker(100 * time.Millisecond)
-		defer ticker.Stop()
-		for range ticker.C {
-			if mw.window == nil {
-				return
-			}
-			canvas := mw.window.Canvas()
-			if canvas == nil {
-				return
-			}
-			// Check if our key handler has focus, if not, refocus it
-			currentFocused := canvas.Focused()
-			if currentFocused != kh {
-				defer func() { recover() }() // Ignore focus errors
-				canvas.Focus(kh)
-			}
-		}
-	}()
+
+	// Focus the key handler so it initially receives keyboard events.
+	if mw.window != nil && mw.window.Canvas() != nil {
+		mw.window.Canvas().Focus(kh)
+	}
 }
 
 // setupShortcuts sets up the menu and keyboard shortcuts
@@ -244,7 +234,7 @@ func (mw *MainWindow) setupShortcuts() {
 	})
 
 	updateItem := fyne.NewMenuItem("Check for Updates", func() {
-		ShowUpdateDialog(mw.window, mw.app, "2.7.0")
+		ShowUpdateDialog(mw.window, mw.app, version.Version)
 	})
 
 	aboutItem := fyne.NewMenuItem("About", func() {
@@ -387,17 +377,30 @@ func (mw *MainWindow) onItemSelected(index int) {
 	if mw.preview != nil {
 		mw.preview.Refresh()
 	}
+	// Return keyboard focus to the key handler after a mouse/touch
+	// selection so arrow-key navigation keeps working — without
+	// stealing focus from text entries the way the old 100 ms ticker
+	// goroutine did (B1).
+	if mw.keyHandler != nil && mw.window != nil && mw.window.Canvas() != nil {
+		mw.window.Canvas().Focus(mw.keyHandler)
+	}
 }
 
 // onQuickPaste handles quick paste from the panel
 func (mw *MainWindow) onQuickPaste(item clipboard.Item) {
-	// Find the item in the manager and copy it
-	items := mw.manager.GetFiltered()
-	for i, it := range items {
-		if it.ID == item.ID {
-			mw.manager.CopyToClipboard(i)
-			break
-		}
+	// Resolve by ID at click time instead of copying the whole
+	// filtered history to find one index.
+	if idx := mw.manager.FindIndexByID(item.ID); idx >= 0 {
+		_ = mw.manager.CopyToClipboard(idx)
+	}
+}
+
+// SetThemeChangeHandler registers a callback invoked with "Light",
+// "Dark" or "System" whenever the user picks a theme in the toolbar.
+// The app layer uses it to persist the choice to config (B7).
+func (mw *MainWindow) SetThemeChangeHandler(handler func(themeName string)) {
+	if mw.toolbar != nil {
+		mw.toolbar.onThemeChanged = handler
 	}
 }
 
