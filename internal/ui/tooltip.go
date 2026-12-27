@@ -21,8 +21,9 @@ type tooltipWidget struct {
 	button *widget.Button
 	hint   string
 
-	timer *time.Timer
-	popup *widget.PopUp
+	timer    *time.Timer
+	popup    *widget.PopUp
+	hoverPos fyne.Position
 }
 
 func withTooltip(button *widget.Button, hint string) *tooltipWidget {
@@ -31,7 +32,8 @@ func withTooltip(button *widget.Button, hint string) *tooltipWidget {
 	return t
 }
 
-func (t *tooltipWidget) MouseIn(_ *desktop.MouseEvent) {
+func (t *tooltipWidget) MouseIn(ev *desktop.MouseEvent) {
+	t.hoverPos = ev.AbsolutePosition
 	t.stopTimer()
 	if t.hint == "" {
 		return
@@ -41,7 +43,9 @@ func (t *tooltipWidget) MouseIn(_ *desktop.MouseEvent) {
 	})
 }
 
-func (t *tooltipWidget) MouseMoved(_ *desktop.MouseEvent) {}
+func (t *tooltipWidget) MouseMoved(ev *desktop.MouseEvent) {
+	t.hoverPos = ev.AbsolutePosition
+}
 
 func (t *tooltipWidget) MouseOut() {
 	t.stopTimer()
@@ -76,9 +80,9 @@ func (t *tooltipWidget) showHint() {
 	}
 	p := widget.NewPopUp(container.NewPadded(widget.NewLabel(t.hint)), canvas)
 	p.Resize(p.MinSize())
-	pos := t.AbsolutePosition()
-	// Prefer below the button; the popup clamps itself to the canvas.
-	p.ShowAtPosition(fyne.NewPos(pos.X, pos.Y+t.Size().Height))
+	// Below the button at the hover point; the popup clamps itself
+	// to the canvas if that overflows.
+	p.ShowAtPosition(fyne.NewPos(t.hoverPos.X, t.hoverPos.Y+t.Size().Height))
 	// A tap (click) elsewhere dismisses via the popup's own handling;
 	// hovering out hides it in MouseOut.
 	t.popup = p

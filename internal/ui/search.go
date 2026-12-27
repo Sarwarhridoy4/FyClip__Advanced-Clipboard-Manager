@@ -93,9 +93,9 @@ func (sb *SearchBar) restoreOptions() {
 	if opts == nil {
 		opts = clipboard.DefaultSearchOptions()
 	}
-	opts.CaseSensitive = prefs.Bool(prefSearchCase, false)
-	opts.RegexEnabled = prefs.Bool(prefSearchRegex, false)
-	opts.FuzzyEnabled = prefs.Bool(prefSearchFuzzy, false)
+	opts.CaseSensitive = prefs.Bool(prefSearchCase)
+	opts.RegexEnabled = prefs.Bool(prefSearchRegex)
+	opts.FuzzyEnabled = prefs.Bool(prefSearchFuzzy)
 	sb.manager.SetSearchOptions(opts)
 }
 

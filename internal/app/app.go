@@ -343,11 +343,13 @@ func (a *App) persistWindowGeometry() {
 }
 
 // globalHotkeyPrefEnabled reports the persisted hotkey toggle
-// (default on).
+// (default on). The stored key is the inverse ("..._disabled")
+// because Fyne's Preferences.Bool has no default-value parameter
+// in v2.8: unset reads false, which we map to enabled.
 func (a *App) globalHotkeyPrefEnabled() bool {
 	if a.fyneApp != nil {
 		if prefs := a.fyneApp.Preferences(); prefs != nil {
-			return prefs.Bool("global_hotkey_enabled", true)
+			return !prefs.Bool("global_hotkey_disabled")
 		}
 	}
 	return true
@@ -357,7 +359,7 @@ func (a *App) globalHotkeyPrefEnabled() bool {
 func (a *App) setGlobalHotkeyEnabled(enabled bool) {
 	if a.fyneApp != nil {
 		if prefs := a.fyneApp.Preferences(); prefs != nil {
-			prefs.SetBool("global_hotkey_enabled", enabled)
+			prefs.SetBool("global_hotkey_disabled", !enabled)
 		}
 	}
 	if enabled {

@@ -130,7 +130,7 @@ func NewMainWindow(window fyne.Window, app fyne.App, manager *clipboard.Manager)
 	mw.status = NewStatusBar(manager)
 
 	// Create quick panel
-	mw.quickPanel = NewQuickPanel(manager, window, mw.onQuickPanel)
+	mw.quickPanel = NewQuickPanel(manager, window, mw.onQuickPaste)
 
 	// Double-click a row copies it (Phase 3), mirroring Enter.
 	mw.list.SetOnDoubleTap(func(index int) {
