@@ -2,12 +2,14 @@
 package clipboard
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -59,6 +61,7 @@ type Storage struct {
 	mu       sync.RWMutex
 	filePath string
 	key      []byte // New field for encryption key
+	blobs    *BlobStore
 }
 
 // NewStorage creates a new storage instance
@@ -89,6 +92,12 @@ func NewStorage(basePath string) (*Storage, error) {
 	}
 	s.key = key
 	// --- End Encryption Key Handling ---
+
+	blobs, err := NewBlobStore(filepath.Join(configDir, "blobs"), key)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open blob store: %w", err)
+	}
+	s.blobs = blobs
 
 	return s, nil
 }
@@ -169,7 +178,9 @@ func loadOrCreateKey(keyPath string) ([]byte, error) {
 	}
 }
 
-// Load reads clipboard history from disk
+// Load reads clipboard history from disk. Files written by the
+// streaming saver (Phase 3 chunked-AEAD header) are decoded as a
+// stream; older single-shot files take the legacy whole-buffer path.
 func (s *Storage) Load() ([]Item, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -182,7 +193,13 @@ func (s *Storage) Load() ([]Item, error) {
 		return nil, fmt.Errorf("failed to read history file: %w", err)
 	}
 	defer f.Close()
-	encryptedData, err := io.ReadAll(io.LimitReader(f, maxStoredHistoryBytes+1))
+
+	br := bufio.NewReader(f)
+	if head, perr := br.Peek(streamHeaderSize); perr == nil && bytes.Equal(head, streamHeader) {
+		return s.loadStreaming(br)
+	}
+
+	encryptedData, err := io.ReadAll(io.LimitReader(br, maxStoredHistoryBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read history file: %w", err)
 	}
@@ -230,6 +247,33 @@ func (s *Storage) Load() ([]Item, error) {
 	return items, nil
 }
 
+// loadStreaming decodes a chunked-AEAD + gzip history stream
+// without materialising the whole file in memory.
+func (s *Storage) loadStreaming(br *bufio.Reader) ([]Item, error) {
+	dr, err := newDecryptReader(br, s.key)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decrypt history: %w", err)
+	}
+	gz, err := gzip.NewReader(dr)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decompress history: %w", err)
+	}
+	defer gz.Close()
+
+	lr := &limitedCounterReader{r: gz, remaining: maxStoredHistoryBytes}
+	var items []Item
+	if err := json.NewDecoder(lr).Decode(&items); err != nil {
+		return nil, fmt.Errorf("failed to parse history file: %w", err)
+	}
+	if lr.exceeded {
+		return nil, fmt.Errorf("decompressed history exceeds size limit")
+	}
+	if err := validateItems(items); err != nil {
+		return nil, fmt.Errorf("invalid history data: %w", err)
+	}
+	return items, nil
+}
+
 func validateItems(items []Item) error {
 	if len(items) > maxHistoryItems {
 		return fmt.Errorf("history contains too many items")
@@ -273,40 +317,159 @@ func validateItemsLight(items []Item) error {
 	return nil
 }
 
-// Save writes clipboard history to disk
-func (s *Storage) Save(items []Item) error {
+// BlobMigration records one item's move to blob storage during Save.
+type BlobMigration struct {
+	Key  string
+	Size int64
+}
+
+// Save writes clipboard history to disk as a stream
+// (JSON → gzip → chunked-AEAD → temp file → atomic rename), so peak
+// memory is one encryption chunk rather than several copies of the
+// whole history. Inline image data is migrated to the blob store
+// first; the returned map (item ID → migration) lets the caller
+// free the in-memory base64 copies on its live items.
+func (s *Storage) Save(items []Item) (map[string]BlobMigration, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := validateItemsLight(items); err != nil {
-		return fmt.Errorf("refusing to save invalid history: %w", err)
+		return nil, fmt.Errorf("refusing to save invalid history: %w", err)
 	}
 
-	jsonData, err := json.Marshal(items)
+	migrations, err := s.migrateImagesToBlobs(items)
 	if err != nil {
-		return fmt.Errorf("failed to marshal history: %w", err)
+		return nil, err
 	}
 
-	// Compress data before encryption
-	compressedData := compress(jsonData)
-
-	// Encrypt data
-	encryptedData, err := encrypt(compressedData, s.key)
-	if err != nil {
-		return fmt.Errorf("failed to encrypt history: %w", err)
-	}
-
-	// Write to temp file first
 	tempFile := s.filePath + ".tmp"
-	if err := os.WriteFile(tempFile, encryptedData, 0600); err != nil {
-		return fmt.Errorf("failed to write temp file: %w", err)
+	f, err := os.OpenFile(tempFile, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create temp file: %w", err)
+	}
+	fail := func(err error) (map[string]BlobMigration, error) {
+		f.Close()
+		os.Remove(tempFile)
+		return nil, err
+	}
+
+	enc, err := newEncryptWriter(f, s.key)
+	if err != nil {
+		return fail(fmt.Errorf("failed to initialize encryption: %w", err))
+	}
+	gz := gzipWriterPool.Get().(*gzip.Writer)
+	gz.Reset(enc)
+	jerr := json.NewEncoder(gz).Encode(items)
+	gerr := gz.Close()
+	gzipWriterPool.Put(gz)
+	if jerr != nil {
+		enc.Close()
+		return fail(fmt.Errorf("failed to marshal history: %w", jerr))
+	}
+	if gerr != nil {
+		enc.Close()
+		return fail(fmt.Errorf("failed to compress history: %w", gerr))
+	}
+	if err := enc.Close(); err != nil {
+		return fail(fmt.Errorf("failed to encrypt history: %w", err))
+	}
+	_ = f.Sync()
+	if err := f.Close(); err != nil {
+		os.Remove(tempFile)
+		return nil, fmt.Errorf("failed to close temp file: %w", err)
 	}
 
 	// Atomic rename
 	if err := os.Rename(tempFile, s.filePath); err != nil {
 		os.Remove(tempFile) // Cleanup
-		return fmt.Errorf("failed to rename temp file: %w", err)
+		return nil, fmt.Errorf("failed to rename temp file: %w", err)
 	}
 
+	s.pruneBlobsLocked(items)
+	return migrations, nil
+}
+
+// migrateImagesToBlobs moves inline base64 image payloads into the
+// blob store, rewriting the (caller-owned snapshot) items to carry
+// the blob key instead. Undecodable base64 is left inline rather
+// than blocking every future save. Caller must hold s.mu.
+func (s *Storage) migrateImagesToBlobs(items []Item) (map[string]BlobMigration, error) {
+	var migrations map[string]BlobMigration
+	for i := range items {
+		it := &items[i]
+		if it.Type != TypeImage || it.ImageData == "" {
+			continue
+		}
+		raw, err := base64.StdEncoding.DecodeString(it.ImageData)
+		if err != nil {
+			continue
+		}
+		key, err := s.blobs.Put(raw)
+		if err != nil {
+			return nil, fmt.Errorf("failed to store image blob for item %s: %w", it.ID, err)
+		}
+		it.ImageBlobKey = key
+		it.ImageSize = int64(len(raw))
+		it.ImageData = ""
+		if migrations == nil {
+			migrations = make(map[string]BlobMigration)
+		}
+		migrations[it.ID] = BlobMigration{Key: key, Size: int64(len(raw))}
+	}
+	return migrations, nil
+}
+
+// pruneBlobsLocked deletes blobs no longer referenced by items
+// (plus orphaned temp files). Caller must hold s.mu.
+func (s *Storage) pruneBlobsLocked(items []Item) {
+	if s.blobs == nil {
+		return
+	}
+	keep := make(map[string]struct{})
+	for _, it := range items {
+		if it.ImageBlobKey != "" {
+			keep[it.ImageBlobKey] = struct{}{}
+		}
+	}
+	for _, name := range s.blobs.Keys() {
+		if _, ok := keep[name]; !ok {
+			_ = s.blobs.DeleteRaw(name)
+		}
+	}
+}
+
+// ImageBytes returns the raw image bytes for an item: decoded from
+// inline base64 when present, otherwise loaded from the blob store.
+func (s *Storage) ImageBytes(item *Item) ([]byte, error) {
+	if item == nil {
+		return nil, fmt.Errorf("nil item")
+	}
+	if item.ImageData != "" {
+		return base64.StdEncoding.DecodeString(item.ImageData)
+	}
+	if item.ImageBlobKey != "" {
+		if s.blobs == nil {
+			return nil, fmt.Errorf("blob store unavailable")
+		}
+		return s.blobs.Get(item.ImageBlobKey)
+	}
+	return nil, fmt.Errorf("item has no image data")
+}
+
+// ResolveImageData expands a blob-backed item back to inline
+// base64 (for self-contained backup exports). A missing blob is an
+// error: silently exporting an image-less item would lose the
+// image on restore.
+func (s *Storage) ResolveImageData(item *Item) error {
+	if item == nil || item.ImageBlobKey == "" || item.ImageData != "" {
+		return nil
+	}
+	raw, err := s.blobs.Get(item.ImageBlobKey)
+	if err != nil {
+		return fmt.Errorf("failed to load blob for item %s: %w", item.ID, err)
+	}
+	item.ImageData = base64.StdEncoding.EncodeToString(raw)
+	item.ImageSize = int64(len(raw))
+	item.ImageBlobKey = ""
 	return nil
 }
 
@@ -338,13 +501,18 @@ func (s *Storage) GetDir() string {
 	return filepath.Dir(s.filePath)
 }
 
-// Clear removes all stored history
+// Clear removes all stored history (history file and blobs)
 func (s *Storage) Clear() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if err := os.Remove(s.filePath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to remove history file: %w", err)
+	}
+	if s.blobs != nil {
+		if err := s.blobs.ClearAll(); err != nil {
+			return fmt.Errorf("failed to clear blob store: %w", err)
+		}
 	}
 
 	return nil

@@ -56,8 +56,13 @@ func ValidateItem(item *Item) error {
 		if len(item.ImageData) > MaxImageSize {
 			return ErrContentTooLarge
 		}
-		if item.ImageData == "" {
+		// Blob-migrated items carry no inline data; the blob key is
+		// their image payload (Phase 3).
+		if item.ImageData == "" && item.ImageBlobKey == "" {
 			return errors.New("image item must have image data")
+		}
+		if item.ImageBlobKey != "" && !validBlobKey(item.ImageBlobKey) {
+			return errors.New("image item has invalid blob key")
 		}
 	case TypeFile:
 		if item.FileInfo == nil {

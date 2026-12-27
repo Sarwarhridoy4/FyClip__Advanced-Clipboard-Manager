@@ -102,7 +102,7 @@ func TestStorageSaveAndLoad(t *testing.T) {
 	}
 	
 	// Save items
-	err = storage.Save(items)
+	_, err = storage.Save(items)
 	if err != nil {
 		t.Fatalf("Save failed: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestStorageSaveEmpty(t *testing.T) {
 	}
 	
 	// Save empty items
-	err = storage.Save([]Item{})
+	_, err = storage.Save([]Item{})
 	if err != nil {
 		t.Fatalf("Save failed: %v", err)
 	}
@@ -180,7 +180,7 @@ func TestStorageClear(t *testing.T) {
 	items := []Item{
 		{ID: "1", Type: TypeText, Content: "Test"},
 	}
-	err = storage.Save(items)
+	_, err = storage.Save(items)
 	if err != nil {
 		t.Fatalf("Save failed: %v", err)
 	}
@@ -287,7 +287,7 @@ func TestStorageMultipleSaves(t *testing.T) {
 		items := []Item{
 			{ID: string(rune('a' + i)), Type: TypeText, Content: string(rune('A' + i))},
 		}
-		err := storage.Save(items)
+		_, err := storage.Save(items)
 		if err != nil {
 			t.Fatalf("Save %d failed: %v", i, err)
 		}
@@ -328,7 +328,7 @@ func TestStorageLargeContent(t *testing.T) {
 		{ID: "large", Type: TypeText, Content: largeContent},
 	}
 	
-	err = storage.Save(items)
+	_, err = storage.Save(items)
 	if err != nil {
 		t.Fatalf("Save failed: %v", err)
 	}
@@ -363,7 +363,7 @@ func TestStorageSpecialCharacters(t *testing.T) {
 		{ID: "special", Type: TypeText, Content: specialContent},
 	}
 	
-	err = storage.Save(items)
+	_, err = storage.Save(items)
 	if err != nil {
 		t.Fatalf("Save failed: %v", err)
 	}
@@ -471,13 +471,13 @@ func TestStorageOverwrite(t *testing.T) {
 	}
 	
 	// Save first item
-	err = storage.Save([]Item{{ID: "1", Type: TypeText, Content: "First"}})
+	_, err = storage.Save([]Item{{ID: "1", Type: TypeText, Content: "First"}})
 	if err != nil {
 		t.Fatalf("First save failed: %v", err)
 	}
 	
 	// Overwrite with second item
-	err = storage.Save([]Item{{ID: "2", Type: TypeText, Content: "Second"}})
+	_, err = storage.Save([]Item{{ID: "2", Type: TypeText, Content: "Second"}})
 	if err != nil {
 		t.Fatalf("Second save failed: %v", err)
 	}

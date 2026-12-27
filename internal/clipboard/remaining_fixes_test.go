@@ -242,7 +242,7 @@ func TestStorageQuarantineCorruptHistory(t *testing.T) {
 		t.Fatalf("NewStorage: %v", err)
 	}
 	items := makeBenchmarkItems(3)
-	if err := s.Save(items); err != nil {
+	if _, err := s.Save(items); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 	// Corrupt the file.
@@ -277,7 +277,7 @@ func TestManagerQuarantinesCorruptHistoryOnStartup(t *testing.T) {
 	m.mu.RLock()
 	snapshot := append([]Item(nil), m.history...)
 	m.mu.RUnlock()
-	if err := m.storage.Save(snapshot); err != nil {
+	if _, err := m.storage.Save(snapshot); err != nil {
 		t.Fatalf("seed save: %v", err)
 	}
 	m.Shutdown()
