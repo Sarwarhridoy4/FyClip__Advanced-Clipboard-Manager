@@ -16,7 +16,7 @@
 
 > A desktop clipboard manager for text, images, HTML, and files, built with Go and Fyne.
 
-**Current Version**: 2.7.0
+**Current Version**: 2.8.0
 
 ---
 
@@ -310,18 +310,18 @@ The build script follows official Linux packaging conventions:
 ./build.sh
 
 # Build with explicit version
-./build.sh 2.7.0
+./build.sh 2.8.0
 
 # Build only the tarball (covers Arch, Fedora, and other distros)
-./build.sh 2.7.0 tarball
+./build.sh 2.8.0 tarball
 # or
 FYCLIP_PACKAGE_TYPES=tarball ./build.sh
 
 # Build only the Debian package
-./build.sh 2.7.0 deb
+./build.sh 2.8.0 deb
 
 # Build only the AppImage
-./build.sh 2.7.0 appimage
+./build.sh 2.8.0 appimage
 ```
 
 This produces:
@@ -333,8 +333,8 @@ This produces:
 
 The built AppImage includes AppStream metainfo (`share/metainfo/com.sarwar.fyclip.metainfo.xml`) for software-center discovery and AppImage Hub submission. To submit to [AppImage Hub](https://appimage.github.io/appimagehub/):
 
-1. Build the AppImage: `./build.sh 2.7.0 appimage`
-2. Test it locally: `chmod +x dist/fyclip_2.7.0_x86_64.AppImage && ./dist/fyclip_2.7.0_x86_64.AppImage`
+1. Build the AppImage: `./build.sh 2.8.0 appimage`
+2. Test it locally: `chmod +x dist/fyclip_2.8.0_x86_64.AppImage && ./dist/fyclip_2.8.0_x86_64.AppImage`
 3. Fork https://github.com/AppImage/AppImageKit (or the AppImageHub repo)
 4. Add your AppImage metadata following the AppImageHub submission guidelines
 5. Submit a pull request with the AppImage file and its `.metainfo.xml`
