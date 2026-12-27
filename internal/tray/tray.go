@@ -26,10 +26,12 @@ type SystemTray struct {
 	pauseItem       *fyne.MenuItem
 	recentMenu     *fyne.Menu
 	quickPaster    func()
+	// onQuitHook runs before shutdown on tray Quit (geometry save).
+	onQuitHook     func()
 }
 
 // New creates a new system tray
-func New(app fyne.App, window fyne.Window, manager *clipboard.Manager, icon fyne.Resource, quickPasteFn func()) *SystemTray {
+func New(app fyne.App, window fyne.Window, manager *clipboard.Manager, icon fyne.Resource, quickPasteFn func(), onQuitHook func()) *SystemTray {
 	execPath, err := os.Executable()
 	if err != nil {
 		log.Printf("Warning: Failed to get executable path: %v", err)
@@ -43,6 +45,7 @@ func New(app fyne.App, window fyne.Window, manager *clipboard.Manager, icon fyne
 		autoStartMgr: platform.NewAutoStart(execPath),
 		icon:         icon,
 		quickPaster:  quickPasteFn,
+		onQuitHook:   onQuitHook,
 	}
 }
 
@@ -218,6 +221,9 @@ func (st *SystemTray) onPauseToggle() {
 
 // onQuit handles quit menu item
 func (st *SystemTray) onQuit() {
+	if st.onQuitHook != nil {
+		st.onQuitHook()
+	}
 	if st.manager != nil {
 		st.manager.Shutdown()
 	}

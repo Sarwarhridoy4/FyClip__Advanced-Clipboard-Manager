@@ -147,7 +147,16 @@ func (t *Toolbar) Build() fyne.CanvasObject {
 	t.bulkUnpinBtn.Hide()
 	t.bulkDeleteBtn.Hide()
 
-	row1 := container.NewHBox(copyBtn, pinBtn, deleteBtn, t.favoritesBtn, t.pauseBtn, quickBtn, t.selectModeBtn, moreBtn)
+	row1 := container.NewHBox(
+		withTooltip(copyBtn, "Copy selected item (Enter)"),
+		withTooltip(pinBtn, "Pin or unpin the selected item"),
+		withTooltip(deleteBtn, "Delete the selected item (Del)"),
+		withTooltip(t.favoritesBtn, "Show pinned items only"),
+		withTooltip(t.pauseBtn, "Pause or resume monitoring"),
+		withTooltip(quickBtn, "Quick Paste panel (F1)"),
+		withTooltip(t.selectModeBtn, "Multi-select mode"),
+		withTooltip(moreBtn, "More actions"),
+	)
 	row2 := container.NewHBox(t.bulkSelectAll, t.bulkClearSel, widget.NewSeparator(), t.bulkPinBtn, t.bulkUnpinBtn, t.bulkDeleteBtn)
 
 	t.container = container.NewVBox(row1, row2)
@@ -983,6 +992,8 @@ func (t *Toolbar) onSettings() {
 		MonitoringIntervalMS: 500,
 		PauseSeconds:        int(t.manager.GetPauseDuration().Seconds()),
 		EnableNotifications: true,
+		AutoSaveSeconds:     5,
+		GlobalHotkey:        true,
 	}
 	if t.app != nil && t.app.Settings() != nil {
 		vals.Theme = themeNameForTheme(t.app.Settings().Theme())
@@ -1025,6 +1036,12 @@ func (t *Toolbar) onSettings() {
 	pauseEntry := widget.NewEntry()
 	pauseEntry.SetText(strconv.Itoa(vals.PauseSeconds))
 
+	autoSaveEntry := widget.NewEntry()
+	autoSaveEntry.SetText(strconv.Itoa(vals.AutoSaveSeconds))
+
+	hotkeyChk := widget.NewCheck("Global hotkey Ctrl+Shift+V — Quick Panel from any app", nil)
+	hotkeyChk.SetChecked(vals.GlobalHotkey)
+
 	errLabel := widget.NewLabel("")
 	errLabel.Hide()
 
@@ -1041,6 +1058,9 @@ func (t *Toolbar) onSettings() {
 		intervalEntry,
 		widget.NewLabel("Pause duration when pausing (seconds, 1–86400)"),
 		pauseEntry,
+		widget.NewLabel("Auto-save delay (seconds, 1–300)"),
+		autoSaveEntry,
+		hotkeyChk,
 		errLabel,
 	)
 
@@ -1067,6 +1087,12 @@ func (t *Toolbar) onSettings() {
 			errLabel.Show()
 			return
 		}
+		autoSecs, err := strconv.Atoi(strings.TrimSpace(autoSaveEntry.Text))
+		if err != nil || autoSecs < 1 || autoSecs > 300 {
+			errLabel.SetText("Auto-save delay must be 1–300 seconds")
+			errLabel.Show()
+			return
+		}
 
 		newVals := SettingsValues{
 			Theme:                themeRadio.Selected,
@@ -1075,6 +1101,8 @@ func (t *Toolbar) onSettings() {
 			MonitoringIntervalMS: intervalMS,
 			PauseSeconds:         pauseSecs,
 			MaxHistory:           limit,
+			AutoSaveSeconds:      autoSecs,
+			GlobalHotkey:         hotkeyChk.Checked,
 		}
 		if newVals.Theme == "" {
 			newVals.Theme = vals.Theme
@@ -1097,6 +1125,7 @@ func (t *Toolbar) onSettings() {
 		}
 		t.manager.SetMonitorInterval(time.Duration(intervalMS) * time.Millisecond)
 		t.manager.SetPauseDuration(time.Duration(pauseSecs) * time.Second)
+		t.manager.SetAutoSaveInterval(time.Duration(autoSecs) * time.Second)
 		SetNotificationsEnabled(notifChk.Checked)
 		if newVals.Theme != vals.Theme {
 			t.setTheme(newVals.Theme)
@@ -1177,7 +1206,7 @@ func (t *Toolbar) exportImage(item clipboard.Item) {
 				formatToSave = "png"
 			}
 
-			if err := SaveImage(item, filename, formatToSave); err != nil {
+			if err := SaveImage(t.manager, item, filename, formatToSave); err != nil {
 				ShowNotification(t.app, fmt.Sprintf("Export failed: %v", err))
 				return
 			}

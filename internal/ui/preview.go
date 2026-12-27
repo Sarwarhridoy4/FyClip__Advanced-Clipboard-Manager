@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -521,7 +520,7 @@ func (pp *PreviewPane) showImage(item clipboard.Item) {
 	pp.fileActions.Hide()
 	pp.rawText = ""
 
-	if item.ImageData == "" {
+	if item.ImageData == "" && item.ImageBlobKey == "" {
 		pp.clear()
 		return
 	}
@@ -535,9 +534,11 @@ func (pp *PreviewPane) showImage(item clipboard.Item) {
 		return
 	}
 
-	imageBytes, err := base64.StdEncoding.DecodeString(item.ImageData)
+	// Resolve through the manager: blob-backed items have no inline
+	// base64 any more (Phase 3).
+	imageBytes, err := pp.manager.ImageBytes(&item)
 	if err != nil {
-		pp.showImageError(item, "Failed to decode image data")
+		pp.showImageError(item, "Failed to load image data")
 		return
 	}
 

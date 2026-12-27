@@ -8,8 +8,7 @@
 // registration fails with ErrNoDisplay — callers should treat that
 // as "fall back to F1/tray", not as a fatal error. Windows uses
 // RegisterHotKey with a dedicated message-loop goroutine. macOS
-// needs Carbon/CGo event registration and currently reports
-// ErrUnsupported.
+// uses Carbon RegisterEventHotKey (cgo).
 package hotkey
 
 import "errors"

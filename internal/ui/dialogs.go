@@ -3,7 +3,6 @@ package ui
 
 import (
 	"bytes"
-	"encoding/base64"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -322,16 +321,18 @@ func ShowImageFormatDialog(window fyne.Window, callback func(format string, err 
 	)
 }
 
-// SaveImage saves an image item to file
-func SaveImage(item clipboard.Item, filename, format string) error {
-	if item.Type != clipboard.TypeImage || item.ImageData == "" {
+// SaveImage saves an image item to file. Bytes are resolved via
+// the manager so blob-backed items (Phase 3) export correctly.
+func SaveImage(mgr *clipboard.Manager, item clipboard.Item, filename, format string) error {
+	if item.Type != clipboard.TypeImage {
 		return fmt.Errorf("no image data available")
 	}
-
-	// Decode base64 data
-	data, err := base64.StdEncoding.DecodeString(item.ImageData)
+	if mgr == nil {
+		return fmt.Errorf("no image data available")
+	}
+	data, err := mgr.ImageBytes(&item)
 	if err != nil {
-		return fmt.Errorf("failed to decode image: %w", err)
+		return fmt.Errorf("failed to load image: %w", err)
 	}
 
 	// Decode image

@@ -13,6 +13,13 @@ import (
 	"github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/internal/clipboard"
 )
 
+// Preference keys for persisted search-mode options (Phase 3).
+const (
+	prefSearchCase  = "search_case_sensitive"
+	prefSearchRegex = "search_regex_enabled"
+	prefSearchFuzzy = "search_fuzzy_enabled"
+)
+
 // SearchBar provides search functionality (U5): debounced input,
 // inline result count, search-mode options (case-sensitive / regex /
 // fuzzy — previously implemented in the manager with zero UI
@@ -37,6 +44,7 @@ func NewSearchBar(manager *clipboard.Manager, list *HistoryList) *SearchBar {
 		manager: manager,
 		list:    list,
 	}
+	sb.restoreOptions()
 
 	sb.entry = widget.NewEntry()
 	sb.entry.SetPlaceHolder("Search clipboard history... (Ctrl+F)")
@@ -65,10 +73,52 @@ func NewSearchBar(manager *clipboard.Manager, list *HistoryList) *SearchBar {
 	sb.errLbl = widget.NewLabel("")
 	sb.errLbl.Hide()
 
-	row := container.NewBorder(nil, nil, sb.countLbl, container.NewHBox(sb.optsBtn, sb.clearBtn), sb.entry)
+	row := container.NewBorder(nil, nil, sb.countLbl, container.NewHBox(
+		withTooltip(sb.optsBtn, "Search options"),
+		withTooltip(sb.clearBtn, "Clear search"),
+	), sb.entry)
 	sb.root = container.NewVBox(sb.errLbl, row)
 
 	return sb
+}
+
+// restoreOptions loads persisted search-mode toggles into the
+// manager (Phase 3: previously reset to defaults every restart).
+func (sb *SearchBar) restoreOptions() {
+	prefs := searchPreferences()
+	if prefs == nil {
+		return
+	}
+	opts := sb.manager.GetSearchOptions()
+	if opts == nil {
+		opts = clipboard.DefaultSearchOptions()
+	}
+	opts.CaseSensitive = prefs.Bool(prefSearchCase, false)
+	opts.RegexEnabled = prefs.Bool(prefSearchRegex, false)
+	opts.FuzzyEnabled = prefs.Bool(prefSearchFuzzy, false)
+	sb.manager.SetSearchOptions(opts)
+}
+
+// saveOptions persists the current search-mode toggles.
+func (sb *SearchBar) saveOptions() {
+	prefs := searchPreferences()
+	if prefs == nil {
+		return
+	}
+	opts := sb.manager.GetSearchOptions()
+	if opts == nil {
+		return
+	}
+	prefs.SetBool(prefSearchCase, opts.CaseSensitive)
+	prefs.SetBool(prefSearchRegex, opts.RegexEnabled)
+	prefs.SetBool(prefSearchFuzzy, opts.FuzzyEnabled)
+}
+
+func searchPreferences() fyne.Preferences {
+	if app := fyne.CurrentApp(); app != nil {
+		return app.Preferences()
+	}
+	return nil
 }
 
 // Build returns the search widget.
@@ -149,6 +199,7 @@ func (sb *SearchBar) showOptions() {
 		cur := sb.manager.GetSearchOptions()
 		cur.CaseSensitive = checked
 		sb.manager.SetSearchOptions(cur)
+		sb.saveOptions()
 		sb.applySearch(sb.entry.Text)
 	}
 
@@ -158,6 +209,7 @@ func (sb *SearchBar) showOptions() {
 		cur := sb.manager.GetSearchOptions()
 		cur.RegexEnabled = checked
 		sb.manager.SetSearchOptions(cur)
+		sb.saveOptions()
 		sb.applySearch(sb.entry.Text)
 	}
 
@@ -167,6 +219,7 @@ func (sb *SearchBar) showOptions() {
 		cur := sb.manager.GetSearchOptions()
 		cur.FuzzyEnabled = checked
 		sb.manager.SetSearchOptions(cur)
+		sb.saveOptions()
 		sb.applySearch(sb.entry.Text)
 	}
 
