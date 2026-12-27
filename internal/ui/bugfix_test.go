@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"fyne.io/fyne/v2/test"
@@ -120,5 +121,44 @@ func TestKeyHandlerFocusLostDoesNotStealFocus(t *testing.T) {
 
 	if got := window.Canvas().Focused(); got != entry {
 		t.Fatalf("FocusLost stole focus: focused=%T, want the entry (B1)", got)
+	}
+}
+
+// U8: a reversed date range is an error, not a silent swap.
+func TestParseDateRangeReversedIsError(t *testing.T) {
+	if _, _, err := parseDateRange("2026-03-04", "2026-01-02"); err == nil {
+		t.Error("reversed range: expected error, got nil")
+	}
+}
+
+// U9: foreground feedback routes to the status-bar hook instead of
+// firing an OS notification for every action.
+func TestShowNotificationRoutesToStatusHook(t *testing.T) {
+	var got string
+	SetStatusMessageHook(func(message string) { got = message })
+	defer SetStatusMessageHook(nil)
+
+	ShowNotification(nil, "hello status")
+	if got != "hello status" {
+		t.Fatalf("status hook received %q, want %q", got, "hello status")
+	}
+}
+
+// U8: pausing uses the configured duration, not a hardcoded 5 minutes.
+func TestToolbarOnPauseUsesConfiguredDuration(t *testing.T) {
+	mgr, err := clipboard.NewManager(clipboard.Config{
+		StoragePath: filepath.Join(t.TempDir(), "test_storage"),
+	})
+	if err != nil {
+		t.Skipf("NewManager unavailable in this environment: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	mgr.SetPauseDuration(42 * time.Second)
+	tb := NewToolbar(nil, nil, mgr, nil)
+	tb.onPause()
+	rem := mgr.MonitorPausedRemaining()
+	if rem <= 40*time.Second || rem > 42*time.Second {
+		t.Fatalf("remaining pause = %v, want ~42s (configured)", rem)
 	}
 }

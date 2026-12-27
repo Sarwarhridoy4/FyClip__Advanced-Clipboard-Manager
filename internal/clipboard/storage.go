@@ -12,10 +12,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
-	"strings"
+	"time"
 	"sync"
 
 	"golang.org/x/crypto/pbkdf2"
@@ -38,7 +37,10 @@ const (
 var (
 	gzipWriterPool = sync.Pool{
 		New: func() interface{} {
-			w, err := gzip.NewWriterLevel(new(bytes.Buffer), gzip.DefaultCompression)
+			// BestSpeed (P8): history is mostly base64 images, which
+			// barely compress; trading a few % size for much less CPU
+			// per debounced save. Load accepts any gzip level.
+			w, err := gzip.NewWriterLevel(new(bytes.Buffer), gzip.BestSpeed)
 			if err != nil {
 				panic(err)
 			}
@@ -208,7 +210,7 @@ func (s *Storage) Load() ([]Item, error) {
 		return nil, fmt.Errorf("empty decrypted data")
 	}
 
-	trimmed := strings.TrimLeft(string(decompressedData), " \t\n\r")
+	trimmed := bytes.TrimLeft(decompressedData, " \t\n\r")
 	if len(trimmed) > 0 && trimmed[0] != '{' && trimmed[0] != '[' {
 		return nil, fmt.Errorf("decrypted data does not appear to be JSON")
 	}
@@ -222,11 +224,9 @@ func (s *Storage) Load() ([]Item, error) {
 		return nil, fmt.Errorf("invalid history data: %w", err)
 	}
 
-	// Generate thumbnails for items that don't have them (backward compatibility)
-	for i := range items {
-		items[i].EnsureThumbnail()
-	}
-
+	// Thumbnails for legacy items are backfilled by the manager in
+	// the background after load (P6/P12) — Load stays off the image
+	// decode path so first paint doesn't wait on it.
 	return items, nil
 }
 
@@ -248,11 +248,36 @@ func validateItems(items []Item) error {
 	return nil
 }
 
+// validateItemsLight checks only the structural invariants the saver
+// relies on (P8). Full per-item validation (UTF-8 scan of every byte
+// of every item) already ran at capture time in AddItem and at Load
+// for data coming from disk; re-running it on every debounced save
+// made each save O(total history bytes).
+func validateItemsLight(items []Item) error {
+	if len(items) > maxHistoryItems {
+		return fmt.Errorf("history contains too many items")
+	}
+	seen := make(map[string]struct{}, len(items))
+	for i, item := range items {
+		if item.ID == "" {
+			return fmt.Errorf("item %d has empty ID", i)
+		}
+		if _, dup := seen[item.ID]; dup {
+			return fmt.Errorf("item %d has duplicate ID %q", i, item.ID)
+		}
+		seen[item.ID] = struct{}{}
+		if item.Type < TypeText || item.Type > TypeFile {
+			return fmt.Errorf("item %d has invalid type: %d", i, item.Type)
+		}
+	}
+	return nil
+}
+
 // Save writes clipboard history to disk
 func (s *Storage) Save(items []Item) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := validateItems(items); err != nil {
+	if err := validateItemsLight(items); err != nil {
 		return fmt.Errorf("refusing to save invalid history: %w", err)
 	}
 
@@ -285,6 +310,22 @@ func (s *Storage) Save(items []Item) error {
 	return nil
 }
 
+// Quarantine renames the history file aside (suffix .corrupt-<unix>)
+// so a fresh history can start without destroying the evidence.
+// Returns the quarantine path. A missing file is not an error.
+func (s *Storage) Quarantine() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := os.Stat(s.filePath); os.IsNotExist(err) {
+		return s.filePath, nil
+	}
+	quarantined := fmt.Sprintf("%s.corrupt-%d", s.filePath, time.Now().Unix())
+	if err := os.Rename(s.filePath, quarantined); err != nil {
+		return "", fmt.Errorf("failed to quarantine history file: %w", err)
+	}
+	return quarantined, nil
+}
+
 // GetPath returns the storage file path
 func (s *Storage) GetPath() string {
 	s.mu.RLock()
@@ -307,23 +348,6 @@ func (s *Storage) Clear() error {
 	}
 
 	return nil
-}
-
-// wipeSensitiveData securely wipes sensitive data from memory
-func wipeSensitiveData(data []byte) {
-	if data == nil {
-		return
-	}
-	// Overwrite with random data multiple times
-	for i := 0; i < 3; i++ {
-		if _, err := rand.Read(data); err != nil {
-			log.Printf("WARNING: failed to read from crypto/rand during secure wipe: %v", err)
-		}
-	}
-	// Final overwrite with zeros
-	for i := range data {
-		data[i] = 0
-	}
 }
 
 // encrypt encrypts data using AES-256 GCM.

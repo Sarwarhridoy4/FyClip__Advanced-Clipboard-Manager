@@ -2,6 +2,7 @@
 package ui
 
 import (
+	"encoding/base64"
 	"fmt"
 
 	"fyne.io/fyne/v2"
@@ -12,7 +13,12 @@ import (
 	"github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/internal/clipboard"
 )
 
-// HistoryList displays the clipboard history
+// HistoryList displays the clipboard history.
+//
+// Rows are two-line (U4): a 40px thumbnail/type-icon slot, a bold-ish
+// title line (first line of content, bounded DisplayText), and a
+// meta line with category, absolute date, relative time and size —
+// the data the backend already computes, previously discarded.
 type HistoryList struct {
 	manager    *clipboard.Manager
 	list       *widget.List
@@ -23,17 +29,26 @@ type HistoryList struct {
 	// Multi-select support
 	selectionMode bool
 	selectedIDs   map[string]bool
+
+	emptyBox  *fyne.Container
+	emptyText *widget.Label
+
+	// Decoded thumbnail resources keyed by item ID. Thumbnails are
+	// ~150px JPEGs; decoding per row update would burn CPU while
+	// scrolling, so cache by ID (thumbnails are immutable per item).
+	thumbCache map[string]fyne.Resource
 }
 
-// NewHistoryList creates a new history list
+// NewHistoryList creates a new history list.
 func NewHistoryList(manager *clipboard.Manager, onSelected func(int), app fyne.App, window fyne.Window) *HistoryList {
 	hl := &HistoryList{
-		manager:     manager,
-		onSelected:  onSelected,
-		app:         app,
-		window:      window,
+		manager:       manager,
+		onSelected:    onSelected,
+		app:           app,
+		window:        window,
 		selectionMode: false,
-		selectedIDs: make(map[string]bool),
+		selectedIDs:   make(map[string]bool),
+		thumbCache:    make(map[string]fyne.Resource),
 	}
 
 	hl.list = widget.NewList(
@@ -57,18 +72,52 @@ func NewHistoryList(manager *clipboard.Manager, onSelected func(int), app fyne.A
 		}
 	}
 
+	hl.emptyText = widget.NewLabel("")
+	hl.emptyText.Wrapping = fyne.TextWrapWord
+	hl.emptyText.Alignment = fyne.TextAlignCenter
+	hl.emptyBox = container.NewCenter(hl.emptyText)
+
 	return hl
 }
 
-// Build returns the list widget
+// Build returns the list widget (with an empty-state overlay, U4/U12).
 func (hl *HistoryList) Build() fyne.CanvasObject {
-	return hl.list
+	hl.updateEmptyState()
+	return container.NewStack(hl.list, hl.emptyBox)
 }
 
-// Refresh updates the list
+// updateEmptyState swaps between the list and the explanatory
+// empty-state message.
+func (hl *HistoryList) updateEmptyState() {
+	if hl.emptyBox == nil {
+		return
+	}
+	if hl.manager.GetFilteredCount() == 0 {
+		if q := hl.manager.SearchQuery(); q != "" {
+			hl.emptyText.SetText(fmt.Sprintf("No matches for %q.\nClear the search to see all history.", q))
+		} else {
+			hl.emptyText.SetText("No clipboard history yet.\nCopy something and it will appear here.\nPress F1 (while FyClip is focused) or use Quick Paste from the tray.")
+		}
+		hl.emptyBox.Show()
+		hl.list.Hide()
+	} else {
+		hl.emptyBox.Hide()
+		hl.list.Show()
+	}
+}
+
+// Refresh updates the list.
 func (hl *HistoryList) Refresh() {
+	hl.updateEmptyState()
 	if hl.list != nil {
 		hl.list.Refresh()
+	}
+}
+
+// RefreshItem re-renders a single row (P7) instead of the whole list.
+func (hl *HistoryList) RefreshItem(index int) {
+	if hl.list != nil && index >= 0 {
+		hl.list.RefreshItem(widget.ListItemID(index))
 	}
 }
 
@@ -79,7 +128,7 @@ func (hl *HistoryList) UnselectAll() {
 	}
 }
 
-// SetSelectionMode enables or disables multi-select mode
+// SetSelectionMode enables or disables multi-select mode.
 func (hl *HistoryList) SetSelectionMode(enabled bool) {
 	hl.selectionMode = enabled
 	if !enabled {
@@ -90,12 +139,12 @@ func (hl *HistoryList) SetSelectionMode(enabled bool) {
 	}
 }
 
-// IsSelectionMode returns whether multi-select mode is enabled
+// IsSelectionMode returns whether multi-select mode is enabled.
 func (hl *HistoryList) IsSelectionMode() bool {
 	return hl.selectionMode
 }
 
-// ToggleSelection toggles the selection state of an item
+// ToggleSelection toggles the selection state of an item.
 func (hl *HistoryList) ToggleSelection(index int) {
 	item, ok := hl.manager.GetItem(index)
 	if !ok {
@@ -108,12 +157,10 @@ func (hl *HistoryList) ToggleSelection(index int) {
 		hl.selectedIDs[item.ID] = true
 	}
 
-	if hl.list != nil {
-		hl.list.Refresh()
-	}
+	hl.RefreshItem(index)
 }
 
-// GetSelectedIDs returns all selected item IDs
+// GetSelectedIDs returns all selected item IDs.
 func (hl *HistoryList) GetSelectedIDs() []string {
 	ids := make([]string, 0, len(hl.selectedIDs))
 	for id := range hl.selectedIDs {
@@ -122,12 +169,12 @@ func (hl *HistoryList) GetSelectedIDs() []string {
 	return ids
 }
 
-// GetSelectedCount returns the number of selected items
+// GetSelectedCount returns the number of selected items.
 func (hl *HistoryList) GetSelectedCount() int {
 	return len(hl.selectedIDs)
 }
 
-// ClearSelection clears all selected items
+// ClearSelection clears all selected items.
 func (hl *HistoryList) ClearSelection() {
 	hl.selectedIDs = make(map[string]bool)
 	if hl.list != nil {
@@ -135,7 +182,7 @@ func (hl *HistoryList) ClearSelection() {
 	}
 }
 
-// SelectAll selects all visible items
+// SelectAll selects all visible items.
 func (hl *HistoryList) SelectAll() {
 	count := hl.manager.GetFilteredCount()
 	for i := 0; i < count; i++ {
@@ -149,93 +196,107 @@ func (hl *HistoryList) SelectAll() {
 	}
 }
 
-// createTemplate creates the list item template
+// createTemplate creates the two-line list item template (U4):
+// [checkbox] [thumb/type icon 40px] [title / meta] [pin]
 func (hl *HistoryList) createTemplate() fyne.CanvasObject {
+	checkBox := widget.NewCheck("", nil)
+	checkBox.Hide() // Hidden unless selection mode
+
+	thumbIcon := widget.NewIcon(theme.FileTextIcon())
+	thumbIcon.Resize(fyne.NewSize(40, 40))
+
+	titleLabel := widget.NewLabel("Template")
+	metaLabel := widget.NewLabel("")
+	metaLabel.TextStyle.Italic = true
+
 	pinBtn := widget.NewButtonWithIcon("", theme.RadioButtonIcon(), nil)
 	pinBtn.Importance = widget.LowImportance
 
-	// Checkbox for multi-select mode
-	checkBox := widget.NewCheck("", nil)
-	checkBox.Hide() // Hidden by default
+	texts := container.NewVBox(titleLabel, metaLabel)
+	row := container.NewHBox(checkBox, thumbIcon, texts, pinBtn)
 
-	typeIcon := widget.NewIcon(theme.FileTextIcon())
-	contentLabel := widget.NewLabel("Template")
-	timeLabel := widget.NewLabel("00:00")
-	timeLabel.TextStyle.Monospace = true
-
-	// Layout: checkbox (hidden by default), pin button, type icon, content, time
-	content := container.NewHBox(
-		checkBox,
-		pinBtn,
-		typeIcon,
-		contentLabel,
-		widget.NewLabel(""), // spacer
-		timeLabel,
-	)
-
-	return container.NewPadded(content)
+	return container.NewPadded(row)
 }
 
-// updateItem updates a list item with data
+// thumbnailResource returns the decoded thumbnail for an image item,
+// generating and caching it on first use, or nil when unavailable
+// (thumbnail still being generated in the background, P6).
+func (hl *HistoryList) thumbnailResource(item clipboard.Item) fyne.Resource {
+	if res, ok := hl.thumbCache[item.ID]; ok {
+		return res
+	}
+	thumb := item.GetDisplayImage(true)
+	if thumb == "" {
+		return nil
+	}
+	data, err := base64.StdEncoding.DecodeString(thumb)
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	res := fyne.NewStaticResource("thumb_"+item.ID, data)
+	hl.thumbCache[item.ID] = res
+	return res
+}
+
+// updateItem updates a list item with data.
 func (hl *HistoryList) updateItem(index int, obj fyne.CanvasObject) {
 	item, ok := hl.manager.GetItem(index)
 	if !ok {
 		return
 	}
 
-	container := obj.(*fyne.Container)
-	if len(container.Objects) == 0 {
+	root, ok := obj.(*fyne.Container)
+	if !ok || len(root.Objects) == 0 {
 		return
 	}
-
-	innerContainer := container.Objects[0].(*fyne.Container)
-	// Now we have 6 objects: checkbox, pin button, type icon, content, spacer, time
-	if len(innerContainer.Objects) < 6 {
+	row, ok := root.Objects[0].(*fyne.Container)
+	if !ok || len(row.Objects) < 4 {
 		return
 	}
+	// Row layout: [0] checkbox, [1] thumb/type icon, [2] texts VBox, [3] pin button.
+	checkBox := row.Objects[0].(*widget.Check)
+	thumbIcon := row.Objects[1].(*widget.Icon)
+	texts := row.Objects[2].(*fyne.Container)
+	pinBtn := row.Objects[3].(*widget.Button)
+	if len(texts.Objects) < 2 {
+		return
+	}
+	titleLabel := texts.Objects[0].(*widget.Label)
+	metaLabel := texts.Objects[1].(*widget.Label)
 
-	// Update checkbox (index 0) - only in selection mode
-	checkBox := innerContainer.Objects[0].(*widget.Check)
+	// Checkbox (selection mode only)
 	if hl.selectionMode {
 		checkBox.Show()
 		checkBox.SetChecked(hl.selectedIDs[item.ID])
-		// Update checkbox callback to toggle selection
 		currentIndex := index
 		checkBox.OnChanged = func(checked bool) {
-			// Get current item ID at this index
-			item, ok := hl.manager.GetItem(currentIndex)
+			current, ok := hl.manager.GetItem(currentIndex)
 			if ok {
 				if checked {
-					hl.selectedIDs[item.ID] = true
+					hl.selectedIDs[current.ID] = true
 				} else {
-					delete(hl.selectedIDs, item.ID)
+					delete(hl.selectedIDs, current.ID)
 				}
 			}
-			hl.Refresh()
+			hl.RefreshItem(currentIndex)
 		}
 	} else {
 		checkBox.Hide()
 	}
 
-	// Update pin button (index 1)
-	pinBtn := innerContainer.Objects[1].(*widget.Button)
+	// Pin button: star when pinned so pinned grouping reads clearly (U4/U11)
 	if item.Pinned {
-		pinBtn.SetIcon(theme.ConfirmIcon())
+		pinBtn.SetIcon(theme.FavoriteIcon())
 	} else {
 		pinBtn.SetIcon(theme.RadioButtonIcon())
 	}
-
-	// In selection mode, hide the pin button to make room for checkbox
 	if hl.selectionMode {
 		pinBtn.Hide()
 	} else {
 		pinBtn.Show()
 	}
-
-	// Capture item ID to avoid stale index issue
 	itemID := item.ID
 	pinBtn.OnTapped = func() {
-		// Find current index of this item
 		currentIndex := hl.manager.FindIndexByID(itemID)
 		if currentIndex >= 0 {
 			if hl.manager.TogglePin(currentIndex) {
@@ -245,33 +306,42 @@ func (hl *HistoryList) updateItem(index int, obj fyne.CanvasObject) {
 		}
 	}
 
-	// Update type icon (index 2)
-	typeIcon := innerContainer.Objects[2].(*widget.Icon)
+	// Thumbnail or type icon (U4: thumbnails are generated, stored —
+	// and now actually shown)
 	switch item.Type {
-	case clipboard.TypeText:
-		typeIcon.SetResource(preferredDocIcon())
 	case clipboard.TypeImage:
-		typeIcon.SetResource(theme.FileImageIcon())
+		if res := hl.thumbnailResource(item); res != nil {
+			thumbIcon.SetResource(res)
+		} else {
+			thumbIcon.SetResource(theme.FileImageIcon())
+		}
+	case clipboard.TypeText:
+		thumbIcon.SetResource(preferredDocIcon())
 	case clipboard.TypeHTML:
-		typeIcon.SetResource(theme.FileTextIcon())
+		thumbIcon.SetResource(theme.FileTextIcon())
 	case clipboard.TypeFile:
-		typeIcon.SetResource(theme.FolderOpenIcon())
+		thumbIcon.SetResource(theme.FolderOpenIcon())
 	default:
-		typeIcon.SetResource(theme.FileIcon())
+		thumbIcon.SetResource(theme.FileIcon())
 	}
-	typeIcon.Refresh()
+	thumbIcon.Refresh()
 
-	// Update content label (index 3)
-	contentLabel := innerContainer.Objects[3].(*widget.Label)
-	contentLabel.SetText(item.DisplayText(80))
+	titleLabel.SetText(item.DisplayText(80))
 
-	// Update time label (index 5)
-	timeLabel := innerContainer.Objects[5].(*widget.Label)
-	meta := item.TimeAgo()
+	category := item.Category
+	if category == "" {
+		category = item.Type.String()
+	}
+	meta := fmt.Sprintf("%s · %s · %s · %s",
+		category,
+		item.Timestamp.Format("2006-01-02 15:04"),
+		item.TimeAgo(),
+		clipboard.FormatFileSize(int64(item.Size())),
+	)
 	if item.CopyCount > 0 {
-		meta = fmt.Sprintf("%s x%d", meta, item.CopyCount)
+		meta += fmt.Sprintf(" · ×%d copies", item.CopyCount)
 	}
-	timeLabel.SetText(meta)
+	metaLabel.SetText(meta)
 }
 
 func preferredDocIcon() fyne.Resource {

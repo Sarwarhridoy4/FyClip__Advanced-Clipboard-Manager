@@ -114,14 +114,61 @@ func (i *Item) DisplayText(maxLen int) string {
 		return fmt.Sprintf("File: %s", i.Timestamp.Format("15:04:05"))
 	}
 
-	text := sanitizeDisplayText(i.Content)
-	text = strings.TrimSpace(text)
+	return displayTextBounded(i.Content, maxLen)
+}
 
-	runes := []rune(text)
-	if len(runes) > maxLen {
-		runes = append(runes[:maxLen-3], []rune("...")...)
+// displayTextBounded sanitizes s like sanitizeDisplayText but stops
+// emitting after maxLen runes instead of scanning/materialising the
+// whole string (P5: DisplayText(80) on a 10 MB item previously ran
+// over every rune and built a []rune of the full content).
+func displayTextBounded(s string, maxLen int) string {
+	if maxLen <= 0 {
+		return ""
 	}
-	return string(runes)
+	var buf strings.Builder
+	buf.Grow(maxLen * 2)
+	emitted := 0
+	prevRune := rune(0)
+	started := false // true once the first non-space rune was emitted
+	overflow := false
+	for _, r := range s {
+		if r == utf8.RuneError {
+			continue
+		}
+		if r == '\r' || r == '\n' {
+			r = ' '
+			if !started || prevRune == ' ' {
+				continue
+			}
+		} else if r == '\x00' || (r >= 0x00 && r <= 0x1F) || (r >= 0x7F && r <= 0x9F) {
+			prevRune = r
+			continue
+		}
+		if !started && r == ' ' {
+			continue
+		}
+		if emitted >= maxLen {
+			// One more real rune beyond the budget: truncated.
+			if r != ' ' {
+				overflow = true
+			}
+			break
+		}
+		buf.WriteRune(r)
+		emitted++
+		started = true
+		prevRune = r
+	}
+	out := buf.String()
+	if overflow {
+		if maxLen <= 3 {
+			return string([]rune(out)[:maxLen])
+		}
+		return string([]rune(out)[:maxLen-3]) + "..."
+	}
+	// No overflow: the whole content fit (or we hit the end). Trim
+	// trailing spaces the collapse may have left.
+	return strings.TrimRight(out, " ")
 }
 
 func sanitizeDisplayText(s string) string {
@@ -220,6 +267,12 @@ func stripHTMLTags(html string) string {
 		}
 	}
 	return result.String()
+}
+
+// FormatFileSize formats a byte count in human-readable form.
+// Exported so the UI preview shares one implementation (P11).
+func FormatFileSize(bytes int64) string {
+	return formatFileSize(bytes)
 }
 
 // formatFileSize formats file size in human-readable format
@@ -355,23 +408,41 @@ func isURL(content string) bool {
 		strings.HasPrefix(content, "file://")
 }
 
+// Precompiled once at package init (P9): these used to be compiled
+// via regexp.MatchString on every captured item.
+var (
+	emailRe    = regexp.MustCompile(`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`)
+	phoneRe    = regexp.MustCompile(`^[+]?[0-9\s()-]{7,20}$`)
+	filePathRe = regexp.MustCompile(`^([A-Za-z]:\\|/)[^\x00]+$`)
+)
+
+// classifySample bounds category sniffing to the first 4 KB (P9).
+// Email/phone/URL/path classification is a prefix/short-string
+// phenomenon; code indicators found deep in a 10 MB paste are not
+// worth scanning the whole content for on the capture hot path.
+func classifySample(content string) string {
+	if len(content) > 4096 {
+		return content[:4096]
+	}
+	return content
+}
+
 // isEmail checks if the content is an email address
 func isEmail(content string) bool {
 	content = strings.TrimSpace(content)
-	match, _ := regexp.MatchString(`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`, content)
-	return match
+	return emailRe.MatchString(content)
 }
 
 // isPhoneNumber checks if the content is a phone number
 func isPhoneNumber(content string) bool {
 	content = strings.TrimSpace(content)
-	// Match common phone number formats
-	match, _ := regexp.MatchString(`^[+]?[0-9\s()-]{7,20}$`, content)
-	return match
+	return phoneRe.MatchString(content)
 }
 
-// isCodeSnippet checks if the content looks like code
+// isCodeSnippet checks if the content looks like code.
+// Only the first 4 KB are scanned (P9).
 func isCodeSnippet(content string) bool {
+	content = classifySample(content)
 	// Common code patterns
 	codeIndicators := []string{"func ", "function ", "def ", "class ", "const ", "let ", "var ",
 		"import ", "export ", "package ", "#include", "public ", "private ",
@@ -393,21 +464,23 @@ func isCodeSnippet(content string) bool {
 // isContentFilePath checks if the content looks like a file path
 func isContentFilePath(content string) bool {
 	content = strings.TrimSpace(content)
-	// Unix or Windows path
-	match, _ := regexp.MatchString(`^([A-Za-z]:\\|/)[^\x00]+$`, content)
-	return match
+	return filePathRe.MatchString(content)
 }
 
-// isJSON checks if the content is valid JSON
+// isJSON checks if the content is valid JSON. json.Valid avoids
+// materialising the whole value tree (P9); for very large content
+// only the bracket shape is checked, since a full parse of a 10 MB
+// paste just to pick a category is not worth it on the capture path.
 func isJSON(content string) bool {
 	content = strings.TrimSpace(content)
-	if (strings.HasPrefix(content, "{") && strings.HasSuffix(content, "}")) ||
-		(strings.HasPrefix(content, "[") && strings.HasSuffix(content, "]")) {
-		// Try to parse as JSON
-		var js interface{}
-		return json.Unmarshal([]byte(content), &js) == nil
+	if !((strings.HasPrefix(content, "{") && strings.HasSuffix(content, "}")) ||
+		(strings.HasPrefix(content, "[") && strings.HasSuffix(content, "]"))) {
+		return false
 	}
-	return false
+	if len(content) > 64*1024 {
+		return true
+	}
+	return json.Valid([]byte(content))
 }
 
 // GenerateThumbnail creates a compressed thumbnail from base64 image data
@@ -448,26 +521,7 @@ func GenerateThumbnail(base64Data string) string {
 		thumbH = 1
 	}
 
-	// Create thumbnail using nearest neighbor for speed
-	thumb := image.NewNRGBA(image.Rect(0, 0, thumbW, thumbH))
-
-	// Scale down the image
-	sx := float64(w) / float64(thumbW)
-	sy := float64(h) / float64(thumbH)
-
-	for y := 0; y < thumbH; y++ {
-		for x := 0; x < thumbW; x++ {
-			sxInt := int(float64(x) * sx)
-			syInt := int(float64(y) * sy)
-			if sxInt >= w {
-				sxInt = w - 1
-			}
-			if syInt >= h {
-				syInt = h - 1
-			}
-			thumb.Set(x, y, img.At(sxInt, syInt))
-		}
-	}
+	thumb := resizeNearest(img, thumbW, thumbH)
 
 	// Encode thumbnail
 	var buf bytes.Buffer
@@ -483,6 +537,33 @@ func GenerateThumbnail(base64Data string) string {
 
 	// Return base64 encoded thumbnail
 	return base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+// resizeNearest scales img to w x h with nearest-neighbor sampling.
+// Shared by GenerateThumbnail and CompressImage (P11 dedup).
+func resizeNearest(img image.Image, w, h int) *image.NRGBA {
+	bounds := img.Bounds()
+	iw, ih := bounds.Dx(), bounds.Dy()
+	out := image.NewNRGBA(image.Rect(0, 0, w, h))
+	if iw <= 0 || ih <= 0 || w <= 0 || h <= 0 {
+		return out
+	}
+	sx := float64(iw) / float64(w)
+	sy := float64(ih) / float64(h)
+	for y := 0; y < h; y++ {
+		syInt := int(float64(y) * sy)
+		if syInt >= ih {
+			syInt = ih - 1
+		}
+		for x := 0; x < w; x++ {
+			sxInt := int(float64(x) * sx)
+			if sxInt >= iw {
+				sxInt = iw - 1
+			}
+			out.Set(x, y, img.At(bounds.Min.X+sxInt, bounds.Min.Y+syInt))
+		}
+	}
+	return out
 }
 
 // DecodeImage validates image dimensions before fully decoding untrusted data.
@@ -550,25 +631,7 @@ func CompressImage(base64Data string, maxWidth, maxHeight int, quality int) stri
 		newW = (w * maxHeight) / h
 	}
 
-	// Resize image
-	resized := image.NewNRGBA(image.Rect(0, 0, newW, newH))
-
-	sx := float64(w) / float64(newW)
-	sy := float64(h) / float64(newH)
-
-	for y := 0; y < newH; y++ {
-		for x := 0; x < newW; x++ {
-			sxInt := int(float64(x) * sx)
-			syInt := int(float64(y) * sy)
-			if sxInt >= w {
-				sxInt = w - 1
-			}
-			if syInt >= h {
-				syInt = h - 1
-			}
-			resized.Set(x, y, img.At(sxInt, syInt))
-		}
-	}
+	resized := resizeNearest(img, newW, newH)
 
 	// Encode compressed image
 	var buf bytes.Buffer

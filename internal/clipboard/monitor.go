@@ -2,6 +2,7 @@
 package clipboard
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -16,6 +17,11 @@ import (
 const defaultMonitorInterval = 300 * time.Millisecond
 const waylandHelperInterval = 750 * time.Millisecond
 
+// maxIdleInterval caps the adaptive backoff while the clipboard is
+// unchanged (P1): idle polling drops from 3.3 Hz to 0.5 Hz, and any
+// change resets to the base interval immediately.
+const maxIdleInterval = 2 * time.Second
+
 // Monitor watches the clipboard for changes
 type Monitor struct {
 	manager  *Manager
@@ -27,6 +33,15 @@ type Monitor struct {
 	lastImageHash string
 	lastHTMLHash  string
 	lastFileHash  string
+
+	// Last payload bytes per kind. checkClipboard compares with
+	// bytes.Equal (memcmp) before paying for a SHA-256 over up to
+	// 50 MB of unchanged content every tick (P1).
+	lastTextBytes  []byte
+	lastImageBytes []byte
+	lastHTMLBytes  []byte
+	lastFilesKey   string
+	baseInterval   time.Duration
 
 	programmaticCopy bool
 	programmaticHash string
@@ -48,10 +63,11 @@ func NewMonitor(manager *Manager, native *NativeClipboard) *Monitor {
 	}
 
 	return &Monitor{
-		manager:  manager,
-		native:   native,
-		interval: interval,
-		stopChan: make(chan struct{}),
+		manager:      manager,
+		native:       native,
+		interval:     interval,
+		baseInterval: interval,
+		stopChan:     make(chan struct{}),
 	}
 }
 
@@ -116,6 +132,31 @@ func (m *Monitor) IsPaused() bool {
 	return !m.pausedUntil.IsZero() && time.Now().Before(m.pausedUntil)
 }
 
+// SetInterval updates the base polling interval (U8 settings). The
+// adaptive backoff still applies on top while idle.
+func (m *Monitor) SetInterval(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	m.mu.Lock()
+	m.baseInterval = d
+	m.interval = d
+	m.mu.Unlock()
+}
+
+// PausedRemaining returns the remaining pause duration, or 0.
+func (m *Monitor) PausedRemaining() time.Duration {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.pausedUntil.IsZero() {
+		return 0
+	}
+	if rem := time.Until(m.pausedUntil); rem > 0 {
+		return rem
+	}
+	return 0
+}
+
 // SetProgrammaticHash marks the next clipboard change using its content hash.
 func (m *Monitor) SetProgrammaticHash(hash string) {
 	if hash == "" {
@@ -135,10 +176,10 @@ func (m *Monitor) SetProgrammaticHash(hash string) {
 	})
 }
 
-// SetProgrammaticCopy marks the next clipboard change as programmatic
+// SetProgrammaticCopy marks the next clipboard change as programmatic.
+// It hashes without mutating the caller's slice (P10: the previous
+// wipe wrote crypto-random over the caller's buffer as a side effect).
 func (m *Monitor) SetProgrammaticCopy(data []byte) {
-	defer wipeSensitiveData(data)
-
 	hash := sha256.Sum256(data)
 	m.SetProgrammaticHash(hex.EncodeToString(hash[:]))
 }
@@ -164,13 +205,39 @@ func (m *Monitor) monitorLoop() {
 		}
 	}()
 
-	ticker := time.NewTicker(m.interval)
-	defer ticker.Stop()
+	current := m.baseInterval
+	timer := time.NewTimer(current)
+	defer timer.Stop()
 
 	for {
 		select {
-		case <-ticker.C:
-			m.checkClipboard()
+		case <-timer.C:
+			if m.IsPaused() {
+				// No native reads while paused (P1); wake at the
+				// base interval to notice resume/expiry.
+				current = m.baseInterval
+				timer.Reset(current)
+				continue
+			}
+			changed := m.checkClipboard()
+			m.mu.RLock()
+			base := m.baseInterval
+			m.mu.RUnlock()
+			if changed {
+				current = base
+			} else if current < base {
+				current = base
+			} else {
+				// Adaptive backoff while idle (P1): 300ms -> ... -> 2s.
+				current = current * 3 / 2
+				if current > maxIdleInterval {
+					current = maxIdleInterval
+				}
+				if base > current {
+					current = base
+				}
+			}
+			timer.Reset(current)
 
 		case <-m.stopChan:
 			return
@@ -178,8 +245,12 @@ func (m *Monitor) monitorLoop() {
 	}
 }
 
-// checkClipboard checks for clipboard changes
-func (m *Monitor) checkClipboard() {
+// checkClipboard checks for clipboard changes and reports whether
+// the clipboard payload changed (drives adaptive backoff, P1).
+// Unchanged payloads are detected with bytes.Equal against the last
+// seen bytes before any hashing; an unchanged text clipboard also
+// skips the image/HTML/file probes entirely.
+func (m *Monitor) checkClipboard() bool {
 	m.mu.RLock()
 	isProgrammatic := m.programmaticCopy
 	programmaticHash := m.programmaticHash
@@ -187,12 +258,12 @@ func (m *Monitor) checkClipboard() {
 	m.mu.RUnlock()
 
 	if isProgrammatic {
-		return
+		return false
 	}
 
 	if !pausedUntil.IsZero() {
 		if time.Now().Before(pausedUntil) {
-			return
+			return false
 		}
 		m.mu.Lock()
 		m.pausedUntil = time.Time{}
@@ -202,34 +273,62 @@ func (m *Monitor) checkClipboard() {
 	// Try reading text first
 	if textData := m.native.ReadText(); len(textData) > 0 {
 		if len(textData) > MaxContentSize {
-			return
+			return false
+		}
+		m.mu.RLock()
+		unchanged := m.lastTextBytes != nil && bytes.Equal(m.lastTextBytes, textData)
+		m.mu.RUnlock()
+		if unchanged {
+			return false
 		}
 		m.handleText(textData, programmaticHash)
-		return
+		return true
 	}
 
 	// Try reading image
 	if imageData, imageType := m.native.ReadImage(); len(imageData) > 0 {
 		if len(imageData) > MaxImageSize {
-			return
+			return false
+		}
+		m.mu.RLock()
+		unchanged := m.lastImageBytes != nil && bytes.Equal(m.lastImageBytes, imageData)
+		m.mu.RUnlock()
+		if unchanged {
+			return false
 		}
 		m.handleImage(imageData, imageType, programmaticHash)
-		return
+		return true
 	}
 
 	// Try reading HTML
 	if htmlData := m.native.ReadHTML(); len(htmlData) > 0 {
 		if len(htmlData) > MaxContentSize {
-			return
+			return false
+		}
+		m.mu.RLock()
+		unchanged := m.lastHTMLBytes != nil && bytes.Equal(m.lastHTMLBytes, htmlData)
+		m.mu.RUnlock()
+		if unchanged {
+			return false
 		}
 		m.handleHTML(htmlData, programmaticHash)
-		return
+		return true
 	}
 
 	// Try reading file paths
 	if filePaths := m.native.ReadFilePaths(); len(filePaths) > 0 {
+		key := strings.Join(filePaths, "|")
+		m.mu.RLock()
+		unchanged := m.lastFilesKey != "" && m.lastFilesKey == key
+		m.mu.RUnlock()
+		if unchanged {
+			return false
+		}
 		m.handleFiles(filePaths, programmaticHash)
+		return true
 	}
+
+	return false
 }
 
 // handleText processes text clipboard content
@@ -252,13 +351,25 @@ func (m *Monitor) handleText(data []byte, programmaticHash string) {
 	lastHash := m.lastTextHash
 	m.mu.Unlock()
 
-	if hashStr == lastHash || hashStr == programmaticHash {
+	if hashStr == programmaticHash {
+		// We wrote this ourselves: remember the bytes so later ticks
+		// take the cheap bytes.Equal path instead of re-hashing.
+		m.mu.Lock()
+		m.lastTextBytes = append(m.lastTextBytes[:0], data...)
+		m.mu.Unlock()
+		return
+	}
+	if hashStr == lastHash {
 		return
 	}
 
 	m.mu.Lock()
 	m.lastTextHash = hashStr
+	m.lastTextBytes = append(m.lastTextBytes[:0], data...)
 	m.lastImageHash = "" // Clear image hash when text is copied
+	m.lastImageBytes = nil
+	m.lastHTMLBytes = nil
+	m.lastFilesKey = ""
 	m.mu.Unlock()
 
 	item := Item{
@@ -316,29 +427,38 @@ func (m *Monitor) handleImage(data []byte, imageType, programmaticHash string) {
 	lastHash := m.lastImageHash
 	m.mu.Unlock()
 
-	if hashStr == lastHash || hashStr == programmaticHash {
+	if hashStr == programmaticHash {
+		m.mu.Lock()
+		m.lastImageBytes = append(m.lastImageBytes[:0], data...)
+		m.mu.Unlock()
+		return
+	}
+	if hashStr == lastHash {
 		return
 	}
 
 	m.mu.Lock()
 	m.lastImageHash = hashStr
+	m.lastImageBytes = append(m.lastImageBytes[:0], data...)
 	m.lastTextHash = "" // Clear text hash when image is copied
+	m.lastTextBytes = nil
 	m.lastHTMLHash = "" // Clear HTML hash when image is copied
+	m.lastHTMLBytes = nil
 	m.lastFileHash = "" // Clear file hash when image is copied
+	m.lastFilesKey = ""
 	m.mu.Unlock()
 
 	// Encode image data to base64
 	base64Data := base64.StdEncoding.EncodeToString(data)
 
-	// Generate thumbnail for efficient list display
-	thumbnail := GenerateThumbnail(base64Data)
-
+	// No synchronous thumbnail here (P6): Manager.AddItem schedules
+	// background generation, so the monitor loop never blocks on
+	// image decode/resize.
 	item := Item{
 		Type:      TypeImage,
 		Content:   fmt.Sprintf("Image (%d bytes)", len(data)),
 		ImageData: base64Data,
 		ImageType: imageType,
-		Thumbnail: thumbnail,
 		Hash:      hashStr,
 	}
 
@@ -371,15 +491,25 @@ func (m *Monitor) handleHTML(data []byte, programmaticHash string) {
 	lastHash := m.lastHTMLHash
 	m.mu.Unlock()
 
-	if hashStr == lastHash || hashStr == programmaticHash {
+	if hashStr == programmaticHash {
+		m.mu.Lock()
+		m.lastHTMLBytes = append(m.lastHTMLBytes[:0], data...)
+		m.mu.Unlock()
+		return
+	}
+	if hashStr == lastHash {
 		return
 	}
 
 	m.mu.Lock()
 	m.lastHTMLHash = hashStr
+	m.lastHTMLBytes = append(m.lastHTMLBytes[:0], data...)
 	m.lastTextHash = ""  // Clear text hash when HTML is copied
+	m.lastTextBytes = nil
 	m.lastImageHash = "" // Clear image hash when HTML is copied
+	m.lastImageBytes = nil
 	m.lastFileHash = ""  // Clear file hash when HTML is copied
+	m.lastFilesKey = ""
 	m.mu.Unlock()
 
 	// Extract plain text from HTML for searchability
@@ -418,15 +548,25 @@ func (m *Monitor) handleFiles(filePaths []string, programmaticHash string) {
 	lastHash := m.lastFileHash
 	m.mu.Unlock()
 
-	if hashStr == lastHash || hashStr == programmaticHash {
+	if hashStr == programmaticHash {
+		m.mu.Lock()
+		m.lastFilesKey = combinedPaths
+		m.mu.Unlock()
+		return
+	}
+	if hashStr == lastHash {
 		return
 	}
 
 	m.mu.Lock()
 	m.lastFileHash = hashStr
+	m.lastFilesKey = combinedPaths
 	m.lastTextHash = ""  // Clear text hash when files are copied
+	m.lastTextBytes = nil
 	m.lastImageHash = "" // Clear image hash when files are copied
+	m.lastImageBytes = nil
 	m.lastHTMLHash = ""  // Clear HTML hash when files are copied
+	m.lastHTMLBytes = nil
 	m.mu.Unlock()
 
 	// Get info for the first file

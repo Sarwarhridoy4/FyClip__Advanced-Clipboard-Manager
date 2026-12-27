@@ -66,7 +66,7 @@ func (c *Config) ValidateWithDefaults() {
 	}
 
 	if c.PauseDuration < 1*time.Second || c.PauseDuration > 24*time.Hour {
-		c.PauseDuration = 30 * time.Second
+		c.PauseDuration = 5 * time.Minute
 	}
 
 	if c.AutoSaveInterval < 1*time.Second || c.AutoSaveInterval > 5*time.Minute {

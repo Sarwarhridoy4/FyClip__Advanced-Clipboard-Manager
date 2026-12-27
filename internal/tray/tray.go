@@ -2,6 +2,7 @@
 package tray
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"time"
@@ -113,27 +114,29 @@ func (st *SystemTray) buildRecentMenuItems() []*fyne.MenuItem {
 		return append(items, fyne.NewMenuItem("No items", nil))
 	}
 
-	history := st.manager.GetFiltered()
+	// At most 5 items via GetFilteredN (P7) — previously the whole
+	// history was copied for the tray menu.
+	history := st.manager.GetFilteredN(5)
 	if len(history) == 0 {
 		return append(items, fyne.NewMenuItem("No items", nil))
 	}
 
-	maxItems := 5
-	if len(history) < maxItems {
-		maxItems = len(history)
-	}
-
-	for i := 0; i < maxItems; i++ {
-		item := history[i]
+	for _, item := range history {
 		text := item.DisplayText(40)
 		if item.Pinned {
 			text = "[PINNED] " + text
 		}
 
-		index := i
+		// Capture the item ID, resolve at click time (U10): the old
+		// code captured the filtered index, so a new copy arriving
+		// before the click copied the WRONG item (same class as B4).
+		itemID := item.ID
 		menuItem := fyne.NewMenuItem(text, func() {
-			if st.manager != nil {
-				_ = st.manager.CopyToClipboard(index)
+			if st.manager == nil {
+				return
+			}
+			if _, idx, ok := st.manager.GetItemByID(itemID); ok {
+				_ = st.manager.CopyToClipboard(idx)
 			}
 		})
 		items = append(items, menuItem)
@@ -207,7 +210,7 @@ func (st *SystemTray) onPauseToggle() {
 	if st.manager.IsMonitoringPaused() {
 		st.manager.ResumeMonitoring()
 	} else {
-		st.manager.PauseMonitoringFor(5 * time.Minute)
+		st.manager.PauseMonitoringDefault()
 	}
 	st.updatePauseLabel()
 	st.refreshMenu()
@@ -241,7 +244,10 @@ func (st *SystemTray) updatePauseLabel() {
 		return
 	}
 	if st.manager != nil && st.manager.IsMonitoringPaused() {
-		st.pauseItem.Label = "Resume Monitoring"
+		rem := st.manager.MonitorPausedRemaining()
+		mins := int(rem / time.Minute)
+		secs := int(rem%time.Minute) / int(time.Second)
+		st.pauseItem.Label = fmt.Sprintf("Resume Monitoring (%d:%02d left)", mins, secs)
 	} else {
 		st.pauseItem.Label = "Pause Monitoring"
 	}
