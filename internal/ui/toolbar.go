@@ -74,6 +74,7 @@ type Toolbar struct {
 	list    *HistoryList
 
 	container      *fyne.Container
+	bulkRow        *fyne.Container
 	favoritesBtn   *widget.Button
 	pauseBtn       *widget.Button
 	selectModeBtn   *widget.Button
@@ -116,6 +117,12 @@ func NewToolbar(window fyne.Window, app fyne.App, manager *clipboard.Manager, li
 // that appears in selection mode (U1). Everything else lives behind
 // the "More" menu instead of two further grid rows of buttons whose
 // labels truncated at the default window size.
+//
+// Both rows use an equal-width grid layout: every button gets the
+// same cell width and height and the row spans the full window
+// width. (An HBox left-packed the buttons at their natural widths,
+// leaving a ragged row with dead space trailing at wide window
+// sizes.)
 func (t *Toolbar) Build() fyne.CanvasObject {
 	copyBtn := widget.NewButtonWithIcon("Copy", theme.ContentCopyIcon(), t.onCopy)
 	pinBtn := widget.NewButtonWithIcon("Pin", theme.ConfirmIcon(), t.onPin)
@@ -147,7 +154,7 @@ func (t *Toolbar) Build() fyne.CanvasObject {
 	t.bulkUnpinBtn.Hide()
 	t.bulkDeleteBtn.Hide()
 
-	row1 := container.NewHBox(
+	row1 := container.NewGridWithColumns(8,
 		withTooltip(copyBtn, "Copy selected item (Enter)"),
 		withTooltip(pinBtn, "Pin or unpin the selected item"),
 		withTooltip(deleteBtn, "Delete the selected item (Del)"),
@@ -157,7 +164,13 @@ func (t *Toolbar) Build() fyne.CanvasObject {
 		withTooltip(t.selectModeBtn, "Multi-select mode"),
 		withTooltip(moreBtn, "More actions"),
 	)
-	row2 := container.NewHBox(t.bulkSelectAll, t.bulkClearSel, widget.NewSeparator(), t.bulkPinBtn, t.bulkUnpinBtn, t.bulkDeleteBtn)
+	// The bulk row is hidden as a whole outside selection mode
+	// (SetSelectionModeActive toggles it), so the grid never has to
+	// lay out hidden buttons.
+	t.bulkRow = container.NewGridWithColumns(5,
+		t.bulkSelectAll, t.bulkClearSel, t.bulkPinBtn, t.bulkUnpinBtn, t.bulkDeleteBtn)
+	t.bulkRow.Hide()
+	row2 := t.bulkRow
 
 	t.container = container.NewVBox(row1, row2)
 	t.refreshToggleLabels()
@@ -399,6 +412,9 @@ func (t *Toolbar) SetSelectionModeActive(active bool) {
 		t.bulkPinBtn.Show()
 		t.bulkUnpinBtn.Show()
 		t.bulkDeleteBtn.Show()
+		if t.bulkRow != nil {
+			t.bulkRow.Show()
+		}
 	} else {
 		t.selectModeBtn.SetText("Select")
 		t.bulkSelectAll.Hide()
@@ -406,6 +422,9 @@ func (t *Toolbar) SetSelectionModeActive(active bool) {
 		t.bulkPinBtn.Hide()
 		t.bulkUnpinBtn.Hide()
 		t.bulkDeleteBtn.Hide()
+		if t.bulkRow != nil {
+			t.bulkRow.Hide()
+		}
 	}
 }
 
