@@ -6,7 +6,7 @@
 #define MyAppVersion "2.9.0"
 #define MyAppPublisher "Sarwar Hossain"
 #define MyAppURL "https://github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/releases"
-#define MyAppExeName "FyClip---Advanced-Clipboard-Manager.exe"
+#define MyAppExeName "FyClip.exe"
 
 [Setup]
 ; NOTE: The value of AppId uniquely identifies this application. Do not use the same AppId value in installers for other applications.
@@ -31,17 +31,23 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
-LicenseFile=C:\Users\Mahzabin Mim\Desktop\FyClip---Advanced-Clipboard-Manager\Licence
-InfoBeforeFile=C:\Users\Mahzabin Mim\Desktop\FyClip---Advanced-Clipboard-Manager\SETUP_GUIDE.md
-InfoAfterFile=C:\Users\Mahzabin Mim\Desktop\FyClip---Advanced-Clipboard-Manager\readme.md
+; All paths are relative to this script's folder (the repo root) so
+; the installer builds anywhere - locally or in CI
+; (.github/workflows/build-windows.yml). The Windows executable is
+; built to bin\windows\FyClip.exe first (see the workflow, or
+; `make build-windows` for a local build).
+LicenseFile=Licence
+InfoAfterFile=README.md
 ; Uncomment the following line to run in non administrative install mode (install for current user only).
 ;PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-OutputDir=C:\Users\Mahzabin Mim\Desktop\FyClip---Advanced-Clipboard-Manager\dist
-OutputBaseFilename=fcsetup
-SetupIconFile=C:\Users\Mahzabin Mim\Desktop\FyClip---Advanced-Clipboard-Manager\internal\app\assets\icon.ico
+OutputDir=dist
+OutputBaseFilename=fyclip_{#MyAppVersion}_windows_x64_setup
+SetupIconFile=internal\app\assets\icon.ico
 SolidCompression=yes
-WizardStyle=modern dynamic windows11
+; "modern" (not "dynamic windows11") so the script compiles with any
+; Inno Setup 6.3+ - including the version installed in CI.
+WizardStyle=modern
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -50,7 +56,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "C:\Users\Mahzabin Mim\Desktop\FyClip---Advanced-Clipboard-Manager\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "bin\windows\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 ; NOTE: Don't use "Flags: ignoreversion" on any shared system files
 
 [Icons]

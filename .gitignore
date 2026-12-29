@@ -4,6 +4,7 @@ dist
 
 
 # Build artifacts to ignore (not versioned)
+bin/
 *.exe
 *.log
 FyClip*

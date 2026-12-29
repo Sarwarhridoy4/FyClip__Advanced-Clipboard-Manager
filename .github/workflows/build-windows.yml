@@ -1,0 +1,113 @@
+name: Build Windows Installer
+
+# Builds the Windows executable and packages it with Inno Setup
+# (innosetup.iss) into fyclip_<version>_windows_x64_setup.exe.
+#
+# Runs automatically on v* tags alongside the .deb/AppImage workflow
+# (softprops/action-gh-release upserts the same release, so whichever
+# workflow finishes first creates it and the other appends its assets).
+#
+# Manual runs (workflow_dispatch) attach the installer to an existing
+# release tag — e.g. tag=v2.9.0 retroactively adds the Windows setup
+# .exe to that release. Dispatch from `production` (which contains
+# this workflow and the current innosetup.iss); the app version
+# stamped into the binary and the installer comes from the tag input.
+
+on:
+  push:
+    tags: [ 'v*' ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to attach the installer to (e.g. v2.9.0)'
+        required: true
+        default: 'v2.9.0'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-installer:
+    runs-on: windows-latest
+
+    steps:
+    - name: Determine release tag and version
+      id: tag
+      shell: bash
+      run: |
+        if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          TAG="${{ inputs.tag }}"
+        else
+          TAG="${GITHUB_REF_NAME}"
+        fi
+        VERSION="${TAG#v}"
+        echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+        echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+        echo "Release tag: ${TAG} (version ${VERSION})"
+
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v4
+      with:
+        go-version: '1.26.1'
+
+    # Inno Setup for the installer; a C compiler for cgo (Fyne/GLFW
+    # needs one on Windows) only if the runner does not already have one.
+    - name: Install Inno Setup (and GCC if missing)
+      shell: pwsh
+      run: |
+        choco install innosetup -y --no-progress
+        if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+          choco install mingw -y --no-progress
+        }
+
+    - name: Build Windows executable
+      shell: bash
+      env:
+        VERSION: ${{ steps.tag.outputs.version }}
+      run: |
+        mkdir -p bin/windows
+        BUILD_TIME="$(date -u '+%Y-%m-%d_%H:%M:%S_UTC')"
+        CGO_ENABLED=1 GOOS=windows GOARCH=amd64 GOAMD64=v1 go build -trimpath \
+          -ldflags "-s -w -X main.Version=${VERSION} -X main.BuildTime=${BUILD_TIME} -X github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/internal/version.Version=${VERSION} -X github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/internal/version.BuildTime=${BUILD_TIME}" \
+          -o bin/windows/FyClip.exe .
+        ls -lh bin/windows/
+
+    # The installer version comes from the release tag, not from
+    # whatever happens to be committed in innosetup.iss.
+    - name: Stamp installer version from tag
+      shell: bash
+      env:
+        VERSION: ${{ steps.tag.outputs.version }}
+      run: |
+        sed -i -E "s/#define MyAppVersion \"[^\"]*\"/#define MyAppVersion \"${VERSION}\"/" innosetup.iss
+        grep -m1 'MyAppVersion' innosetup.iss
+
+    - name: Compile Inno Setup installer
+      shell: pwsh
+      run: |
+        $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") |
+          Where-Object { Test-Path $_ } | Select-Object -First 1
+        if (-not $iscc) { throw "ISCC.exe (Inno Setup compiler) not found" }
+        & $iscc innosetup.iss
+        if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed with exit code $LASTEXITCODE" }
+        Get-ChildItem dist
+
+    - name: Upload installer artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: fyclip-windows-${{ steps.tag.outputs.version }}
+        path: dist/*.exe
+        if-no-files-found: error
+
+    - name: Upload installer to GitHub Release
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: ${{ steps.tag.outputs.tag }}
+        files: dist/*.exe
+        fail_on_unmatched_files: true
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
