@@ -7,6 +7,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -205,7 +206,11 @@ func (hl *HistoryList) SelectAll() {
 }
 
 // createTemplate creates the two-line list item template (U4):
-// [checkbox] [thumb/type icon 40px] [title / meta] [pin]
+// [checkbox] [thumb/type icon 40px] [title / meta] [spacer] [pin]
+// The spacer absorbs the slack so the pin button is pinned to the
+// row's trailing edge on every row — without it the button sat
+// immediately after the texts container and its x position wandered
+// with the length of the title/meta text.
 func (hl *HistoryList) createTemplate() fyne.CanvasObject {
 	checkBox := widget.NewCheck("", nil)
 	checkBox.Hide() // Hidden unless selection mode
@@ -221,7 +226,7 @@ func (hl *HistoryList) createTemplate() fyne.CanvasObject {
 	pinBtn.Importance = widget.LowImportance
 
 	texts := container.NewVBox(titleLabel, metaLabel)
-	row := container.NewHBox(checkBox, thumbIcon, texts, pinBtn)
+	row := container.NewHBox(checkBox, thumbIcon, texts, layout.NewSpacer(), pinBtn)
 
 	// Wrap so secondary/double taps reach the row (Phase 3).
 	return newRowTapWidget(container.NewPadded(row), hl)
@@ -265,14 +270,16 @@ func (hl *HistoryList) updateItem(index int, obj fyne.CanvasObject) {
 		return
 	}
 	row, ok := root.Objects[0].(*fyne.Container)
-	if !ok || len(row.Objects) < 4 {
+	if !ok || len(row.Objects) < 5 {
 		return
 	}
-	// Row layout: [0] checkbox, [1] thumb/type icon, [2] texts VBox, [3] pin button.
+	// Row layout: [0] checkbox, [1] thumb/type icon, [2] texts VBox,
+	// [3] spacer (pushes the pin button to the trailing edge),
+	// [4] pin button.
 	checkBox := row.Objects[0].(*widget.Check)
 	thumbIcon := row.Objects[1].(*widget.Icon)
 	texts := row.Objects[2].(*fyne.Container)
-	pinBtn := row.Objects[3].(*widget.Button)
+	pinBtn := row.Objects[4].(*widget.Button)
 	if len(texts.Objects) < 2 {
 		return
 	}

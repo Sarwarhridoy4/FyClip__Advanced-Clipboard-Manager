@@ -1,3 +1,14 @@
+fyclip (2.9.0-1) jammy; urgency=medium
+
+  * Align toolbar buttons in an equal-width grid, anchor history-row
+    pin buttons to the trailing edge, and right-align the preview
+    pane copy button.
+  * Add quick-paste overlay and system-tray Quick Paste entry.
+  * Harden update downloads, backup/restore validation, clipboard
+    reads, and stored-history handling.
+
+ -- Sarwar Hossain <sarwarhridoy4@gmail.com>  Tue, 29 Dec 2026 00:00:00 +0000
+
 fyclip (2.7.0-1) jammy; urgency=medium
 
   * Release FyClip 2.7.0 with quick-paste overlay and From/To date filtering.

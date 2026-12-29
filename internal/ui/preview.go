@@ -9,6 +9,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -645,6 +646,11 @@ func (pp *PreviewPane) forceRefresh() {
 	pp.Refresh()
 }
 
+// layoutSpacer is the expanding spacer in the preview header row:
+// it pushes the trailing copy/file-action buttons to the pane's
+// right edge. (This used to return an empty HBox, which expanded
+// nowhere — the copy button hugged the "Render rich text" checkbox
+// mid-row instead of aligning to the edge.)
 func layoutSpacer() fyne.CanvasObject {
-	return container.NewHBox()
+	return layout.NewSpacer()
 }

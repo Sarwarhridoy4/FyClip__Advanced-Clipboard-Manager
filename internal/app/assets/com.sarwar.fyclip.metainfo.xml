@@ -28,6 +28,11 @@
   </developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="2.9.0" date="2026-12-29">
+      <description>
+        <p>Properly aligned toolbar, history-row pin, and preview copy buttons; quick-paste overlay and tray entry; hardened update, backup, and clipboard handling.</p>
+      </description>
+    </release>
     <release version="2.7.0" date="2026-10-30">
       <description>
         <p>Encrypted clipboard history, password-protected backups, auto-updates with SHA-256 digest verification, and image decompression bomb prevention.</p>
