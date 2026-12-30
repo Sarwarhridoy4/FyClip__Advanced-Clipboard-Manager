@@ -16,7 +16,7 @@
 
 > A desktop clipboard manager for text, images, HTML, and files, built with Go and Fyne.
 
-**Current Version**: 2.9.0
+**Current Version**: 2.9.1
 
 ---
 
@@ -224,8 +224,8 @@ sudo dpkg -i fyclip_<version>_<arch>.deb
 For an AppImage:
 
 ```bash
-chmod +x fyclip_<version>_<arch>.AppImage
-./fyclip_<version>_<arch>.AppImage
+chmod +x FyClip.AppImage
+./FyClip.AppImage
 ```
 
 Download from [Releases](https://github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/releases)
@@ -310,31 +310,31 @@ The build script follows official Linux packaging conventions:
 ./build.sh
 
 # Build with explicit version
-./build.sh 2.9.0
+./build.sh 2.9.1
 
 # Build only the tarball (covers Arch, Fedora, and other distros)
-./build.sh 2.9.0 tarball
+./build.sh 2.9.1 tarball
 # or
 FYCLIP_PACKAGE_TYPES=tarball ./build.sh
 
 # Build only the Debian package
-./build.sh 2.9.0 deb
+./build.sh 2.9.1 deb
 
 # Build only the AppImage
-./build.sh 2.9.0 appimage
+./build.sh 2.9.1 appimage
 ```
 
 This produces:
 - `dist/fyclip_<version>_<arch>.deb` - Debian package (Debian/Ubuntu)
-- `dist/fyclip_<version>_<arch>.AppImage` - AppImage (universal Linux)
+- `dist/FyClip.AppImage` - AppImage (universal Linux)
 - `dist/fyclip_<version>_<arch>.tar.gz` - Tarball (Arch, Fedora, and other distros)
 
 **AppImage Hub submission:**
 
 The built AppImage includes AppStream metainfo (`share/metainfo/com.sarwar.fyclip.metainfo.xml`) for software-center discovery and AppImage Hub submission. To submit to [AppImage Hub](https://appimage.github.io/appimagehub/):
 
-1. Build the AppImage: `./build.sh 2.9.0 appimage`
-2. Test it locally: `chmod +x dist/fyclip_2.9.0_x86_64.AppImage && ./dist/fyclip_2.9.0_x86_64.AppImage`
+1. Build the AppImage: `./build.sh 2.9.1 appimage`
+2. Test it locally: `chmod +x dist/FyClip.AppImage && ./dist/FyClip.AppImage`
 3. Fork https://github.com/AppImage/AppImageKit (or the AppImageHub repo)
 4. Add your AppImage metadata following the AppImageHub submission guidelines
 5. Submit a pull request with the AppImage file and its `.metainfo.xml`

@@ -1,3 +1,12 @@
+fyclip (2.9.1-1) jammy; urgency=medium
+
+  * Rename the AppImage to FyClip.AppImage per AppImageHub naming
+    rules (application name only, no version/architecture suffix).
+  * Windows build is GUI-only (no console window) with an embedded
+    taskbar icon and version info.
+
+ -- Sarwar Hossain <sarwarhridoy4@gmail.com>  Wed, 30 Dec 2026 00:00:00 +0000
+
 fyclip (2.9.0-1) jammy; urgency=medium
 
   * Align toolbar buttons in an equal-width grid, anchor history-row

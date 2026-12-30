@@ -7,7 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.9.1] - 2026-12-30
+
 ### Fixed
+- **AppImage File Name**: The AppImage is now named `FyClip.AppImage` (application name only) instead of `fyclip_<version>_<arch>.AppImage`, per AppImageHub naming rules — version/architecture suffixes are rejected there and the stable name works across releases
 - **Windows Console Window**: The Windows build is now a GUI-subsystem binary (`-H=windowsgui`), so launching FyClip shows only the GUI — no cmd/console window opens beside it (log output is no longer visible on Windows)
 - **Windows Taskbar Icon**: The Windows exe now embeds the app icon and version info (goversioninfo-generated `.syso` from `versioninfo.json`), so the taskbar, Alt-Tab, and Explorer show the FyClip icon instead of the default Go icon; `icon.ico` was regenerated from `icon.png` with all standard sizes (16–256px, previously 32px only)
 
