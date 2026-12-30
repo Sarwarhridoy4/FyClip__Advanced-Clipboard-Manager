@@ -69,10 +69,12 @@ jobs:
       env:
         VERSION: ${{ steps.tag.outputs.version }}
       run: |
+        # -H=windowsgui makes this a GUI-subsystem binary: launching it
+        # shows only the FyClip window, no console/cmd window beside it.
         mkdir -p bin/windows
         BUILD_TIME="$(date -u '+%Y-%m-%d_%H:%M:%S_UTC')"
         CGO_ENABLED=1 GOOS=windows GOARCH=amd64 GOAMD64=v1 go build -trimpath \
-          -ldflags "-s -w -X main.Version=${VERSION} -X main.BuildTime=${BUILD_TIME} -X github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/internal/version.Version=${VERSION} -X github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/internal/version.BuildTime=${BUILD_TIME}" \
+          -ldflags "-s -w -H=windowsgui -X main.Version=${VERSION} -X main.BuildTime=${BUILD_TIME} -X github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/internal/version.Version=${VERSION} -X github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/internal/version.BuildTime=${BUILD_TIME}" \
           -o bin/windows/FyClip.exe .
         ls -lh bin/windows/
 
