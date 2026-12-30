@@ -136,7 +136,7 @@ jobs:
         import struct, sys
         data = open(sys.argv[1], 'rb').read()
         e_lfanew = struct.unpack_from('<I', data, 0x3c)[0]
-        assert data[e_lfanew:e_lfanew+4] == b'PE\\0\\0', 'not a PE file'
+        assert data[e_lfanew:e_lfanew+4] == b'PE' + bytes((0, 0)), 'not a PE file'
         coff = e_lfanew + 4
         nsec = struct.unpack_from('<H', data, coff+2)[0]
         optsize = struct.unpack_from('<H', data, coff+16)[0]
