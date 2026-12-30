@@ -126,6 +126,56 @@ jobs:
           -o bin/windows/FyClip.exe .
         ls -lh bin/windows/
 
+    # Regression guard: fail the build if the exe ever loses its
+    # embedded icon (taskbar/Alt-Tab) or goes back to a console
+    # subsystem (cmd window next to the GUI).
+    - name: Verify exe icon resources and GUI subsystem
+      shell: bash
+      run: |
+        cat > verify_pe.py <<'PYEOF'
+        import struct, sys
+        data = open(sys.argv[1], 'rb').read()
+        e_lfanew = struct.unpack_from('<I', data, 0x3c)[0]
+        assert data[e_lfanew:e_lfanew+4] == b'PE\\0\\0', 'not a PE file'
+        coff = e_lfanew + 4
+        nsec = struct.unpack_from('<H', data, coff+2)[0]
+        optsize = struct.unpack_from('<H', data, coff+16)[0]
+        opt = coff + 20
+        magic = struct.unpack_from('<H', data, opt)[0]
+        subsys = struct.unpack_from('<H', data, opt+68)[0]
+        dd_base = opt + (112 if magic == 0x20b else 96)
+        rsrc_rva, _ = struct.unpack_from('<II', data, dd_base+16)
+        sections = []
+        soff = opt + optsize
+        for i in range(nsec):
+            o = soff + i*40
+            vsize, vaddr, rsize, rptr = struct.unpack_from('<IIII', data, o+8)
+            sections.append((vaddr, max(vsize, rsize), rptr))
+        def rva2off(rva):
+            for va, sz, rp in sections:
+                if va <= rva < va+sz:
+                    return rp + (rva-va)
+            raise ValueError('RVA outside sections')
+        types = set()
+        def walk(dir_rva, depth=0):
+            off = rva2off(dir_rva)
+            named, ids = struct.unpack_from('<HH', data, off+12)
+            for i in range(named+ids):
+                name, o2d = struct.unpack_from('<II', data, off+16+i*8)
+                if depth == 0 and not (name & 0x80000000):
+                    types.add(name & 0xffff)
+                if o2d & 0x80000000:
+                    walk(rsrc_rva + (o2d & 0x7fffffff), depth+1)
+        if rsrc_rva:
+            walk(rsrc_rva)
+        print(f'subsystem={subsys} resource_types={sorted(types)}')
+        if not (subsys == 2 and 14 in types and 3 in types):
+            print('::error title=PE verification failed::Expected GUI subsystem (2) and icon resources (RT_ICON=3, RT_GROUP_ICON=14) in the exe')
+            sys.exit(1)
+        print('PE verification passed: GUI subsystem and icon resources present')
+        PYEOF
+        python verify_pe.py bin/windows/FyClip.exe
+
     - name: Upload Windows executable artifact
       uses: actions/upload-artifact@v4
       with:
