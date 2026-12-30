@@ -40,6 +40,13 @@ jobs:
         GOOS=windows CGO_ENABLED=0 go build ./internal/hotkey/ ./internal/clipboard/
         GOOS=darwin CGO_ENABLED=0 go build ./internal/hotkey/
 
+    # Smoke-build the RPM packaging (spec + payload staging) so a
+    # broken spec fails the PR instead of the release tag build.
+    - name: Smoke-build RPM package
+      run: |
+        sudo apt-get install -y rpm
+        ./build-rpm.sh 0.0.0
+
     # xvfb provides the X display that the native-clipboard and Fyne
     # test binaries expect on a headless runner.
     - name: Test
