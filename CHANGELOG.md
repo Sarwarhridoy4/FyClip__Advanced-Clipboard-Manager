@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.10.1] - 2026-12-30
+
+### Added
+- **RPM Package**: Releases now include an RPM package (`fyclip-<version>-1.<arch>.rpm`) for Fedora/RHEL-family distros, built by the new `build-rpm.sh` (with `fyclip.spec`) in the Linux release workflow alongside the .deb and AppImage; the workflow also ISA-verifies the RPM binary like the others
+
 ## [2.10.0] - 2026-12-30
 
 ### Added

@@ -39,7 +39,7 @@ get_version() {
     if [ -n "${tag}" ]; then
         printf '%s\n' "${tag#v}"
     else
-        printf '%s\n' "2.10.0"
+        printf '%s\n' "2.10.1"
     fi
 }
 

@@ -1,3 +1,10 @@
+fyclip (2.10.1-1) jammy; urgency=medium
+
+  * Add an RPM package (fyclip-<version>-1.<arch>.rpm) to the release
+    artifacts for Fedora/RHEL-family distros, built by build-rpm.sh.
+
+ -- Sarwar Hossain <sarwarhridoy4@gmail.com>  Wed, 30 Dec 2026 00:00:00 +0000
+
 fyclip (2.10.0-1) jammy; urgency=medium
 
   * Add a Download button to the image preview that saves the image

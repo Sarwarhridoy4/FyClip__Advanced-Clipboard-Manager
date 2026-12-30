@@ -16,7 +16,7 @@
 
 > A desktop clipboard manager for text, images, HTML, and files, built with Go and Fyne.
 
-**Current Version**: 2.10.0
+**Current Version**: 2.10.1
 
 ---
 
@@ -116,7 +116,7 @@ fyclip --update
 
 | Platform | Package Formats |
 |----------|----------------|
-| Linux | Check the release page for available packages, such as `.deb` or `.AppImage` |
+| Linux | Check the release page for available packages, such as `.deb`, `.rpm`, or `.AppImage` |
 | Windows | Check the release page for available installers |
 | macOS | Check the release page for available packages |
 
@@ -310,30 +310,34 @@ The build script follows official Linux packaging conventions:
 ./build.sh
 
 # Build with explicit version
-./build.sh 2.10.0
+./build.sh 2.10.1
 
 # Build only the tarball (covers Arch, Fedora, and other distros)
-./build.sh 2.10.0 tarball
+./build.sh 2.10.1 tarball
 # or
 FYCLIP_PACKAGE_TYPES=tarball ./build.sh
 
 # Build only the Debian package
-./build.sh 2.10.0 deb
+./build.sh 2.10.1 deb
 
 # Build only the AppImage
-./build.sh 2.10.0 appimage
+./build.sh 2.10.1 appimage
+
+# Build only the RPM package (Fedora/RHEL)
+./build-rpm.sh 2.10.1
 ```
 
 This produces:
 - `dist/fyclip_<version>_<arch>.deb` - Debian package (Debian/Ubuntu)
 - `dist/FyClip.AppImage` - AppImage (universal Linux)
 - `dist/fyclip_<version>_<arch>.tar.gz` - Tarball (Arch, Fedora, and other distros)
+- `dist/fyclip-<version>-1.<arch>.rpm` - RPM package (Fedora/RHEL)
 
 **AppImage Hub submission:**
 
 The built AppImage includes AppStream metainfo (`share/metainfo/com.sarwar.fyclip.metainfo.xml`) for software-center discovery and AppImage Hub submission. To submit to [AppImage Hub](https://appimage.github.io/appimagehub/):
 
-1. Build the AppImage: `./build.sh 2.10.0 appimage`
+1. Build the AppImage: `./build.sh 2.10.1 appimage`
 2. Test it locally: `chmod +x dist/FyClip.AppImage && ./dist/FyClip.AppImage`
 3. Fork https://github.com/AppImage/AppImageKit (or the AppImageHub repo)
 4. Add your AppImage metadata following the AppImageHub submission guidelines
