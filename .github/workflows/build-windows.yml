@@ -85,11 +85,31 @@ jobs:
     - name: Embed app icon and version info (goversioninfo)
       shell: pwsh
       run: |
-        go install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@latest
+        # Capture tool output into ::error:: annotations so failures are
+        # diagnosable from the check-run annotations API. Arguments are
+        # passed as array elements to avoid PowerShell parsing quirks
+        # with tokens like -64 / -o=... / pkg@latest.
+        function Invoke-Captured([string]$File, [string[]]$ArgList, [string]$ErrTitle) {
+          $out = & $File @ArgList 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          if ($out) { Write-Host $out }
+          if ($code -ne 0) {
+            $esc = $out -replace '%', '%25' -replace "`r", '%0D' -replace "`n", '%0A'
+            Write-Host "::error title=${ErrTitle}::${esc}"
+          }
+          return $code
+        }
+        go install 'github.com/josephspurrier/goversioninfo/cmd/goversioninfo@latest'
         if ($LASTEXITCODE -ne 0) { throw "goversioninfo install failed with exit code $LASTEXITCODE" }
-        $bin = Join-Path (go env GOPATH) "bin\goversioninfo.exe"
-        & $bin -64 -o=fyclip_windows_amd64.syso versioninfo.json
-        if ($LASTEXITCODE -ne 0) { throw "goversioninfo failed with exit code $LASTEXITCODE" }
+        go install 'github.com/akavel/rsrc@latest'
+        if ($LASTEXITCODE -ne 0) { throw "rsrc install failed with exit code $LASTEXITCODE" }
+        $goBin = Join-Path ((go env GOPATH).Trim()) 'bin'
+        $code = Invoke-Captured (Join-Path $goBin 'goversioninfo.exe') @('-64', '-o=fyclip_windows_amd64.syso', 'versioninfo.json') 'goversioninfo failed'
+        if ($code -ne 0) {
+          Write-Host "::warning title=goversioninfo fallback::goversioninfo failed (see previous error annotation); falling back to rsrc (icon only, no version info)"
+          $code2 = Invoke-Captured (Join-Path $goBin 'rsrc.exe') @('-ico', 'internal/app/assets/icon.ico', '-o', 'fyclip_windows_amd64.syso') 'rsrc failed'
+          if ($code2 -ne 0) { throw "both goversioninfo and rsrc failed" }
+        }
         Get-Item fyclip_windows_amd64.syso
 
     - name: Build Windows executable
