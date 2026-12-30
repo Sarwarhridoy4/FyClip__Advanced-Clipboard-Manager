@@ -1,3 +1,12 @@
+fyclip (2.10.0-1) jammy; urgency=medium
+
+  * Add a Download button to the image preview that saves the image
+    as PNG or JPEG.
+  * Harden image export/download encoding (direct writer use,
+    white-flattened JPEG transparency, GIF decode support).
+
+ -- Sarwar Hossain <sarwarhridoy4@gmail.com>  Wed, 30 Dec 2026 00:00:00 +0000
+
 fyclip (2.9.1-1) jammy; urgency=medium
 
   * Rename the AppImage to FyClip.AppImage per AppImageHub naming

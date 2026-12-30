@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.10.0] - 2026-12-30
+
+### Added
+- **Image Download (PNG/JPEG)**: Image previews now have a Download button in the preview header that saves the image as PNG or JPEG (after the same format choice as Export), instead of having to go through the toolbar's More → Export menu
+
+### Fixed
+- **Image Export Reliability**: Export/download now encode directly to the save dialog's writer instead of reopening the chosen path (which could fail on Windows while the dialog held the file open); JPEG exports flatten transparency onto white instead of black; GIF clipboard images can now be decoded for export
+
 ## [2.9.1] - 2026-12-30
 
 ### Fixed

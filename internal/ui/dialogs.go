@@ -5,11 +5,16 @@ import (
 	"bytes"
 	"fmt"
 	"image"
+	"image/color"
+	"image/draw"
+	_ "image/gif" // Register GIF decoder (clipboard images may be GIF)
 	"image/jpeg"
 	_ "image/jpeg" // Register decoder
 	"image/png"
 	_ "image/png" // Register decoder
+	"io"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -321,9 +326,13 @@ func ShowImageFormatDialog(window fyne.Window, callback func(format string, err 
 	)
 }
 
-// SaveImage saves an image item to file. Bytes are resolved via
-// the manager so blob-backed items (Phase 3) export correctly.
-func SaveImage(mgr *clipboard.Manager, item clipboard.Item, filename, format string) error {
+// SaveImageToWriter encodes an image item to w in the requested
+// format ("png" or "jpeg"/"jpg"). Bytes are resolved via the
+// manager so blob-backed items (Phase 3) export correctly.
+// Writing through the caller's writer (e.g. a file-save dialog's
+// URIWriteCloser) avoids reopening the chosen path with os.Create,
+// which could fail on Windows while the dialog holds it open.
+func SaveImageToWriter(mgr *clipboard.Manager, item clipboard.Item, w io.Writer, format string) error {
 	if item.Type != clipboard.TypeImage {
 		return fmt.Errorf("no image data available")
 	}
@@ -335,34 +344,50 @@ func SaveImage(mgr *clipboard.Manager, item clipboard.Item, filename, format str
 		return fmt.Errorf("failed to load image: %w", err)
 	}
 
-	// Decode image
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return fmt.Errorf("failed to decode image format: %w", err)
 	}
 
-	// Create output file
-	file, err := os.Create(filename)
-	if err != nil {
-		return fmt.Errorf("failed to create file: %w", err)
-	}
-	defer file.Close()
-
-	// Encode in requested format
-	switch format {
+	switch strings.ToLower(format) {
 	case "png":
-		if err := png.Encode(file, img); err != nil {
+		if err := png.Encode(w, img); err != nil {
 			return fmt.Errorf("failed to encode PNG: %w", err)
 		}
 	case "jpeg", "jpg":
-		if err := jpeg.Encode(file, img, &jpeg.Options{Quality: 95}); err != nil {
+		if err := jpeg.Encode(w, flattenOnWhite(img), &jpeg.Options{Quality: 95}); err != nil {
 			return fmt.Errorf("failed to encode JPEG: %w", err)
 		}
 	default:
 		return fmt.Errorf("unsupported format: %s", format)
 	}
-
 	return nil
+}
+
+// SaveImage saves an image item to a file path in the requested
+// format. Prefer SaveImageToWriter when a writer is already open.
+func SaveImage(mgr *clipboard.Manager, item clipboard.Item, filename, format string) error {
+	file, err := os.Create(filename)
+	if err != nil {
+		return fmt.Errorf("failed to create file: %w", err)
+	}
+	defer file.Close()
+	return SaveImageToWriter(mgr, item, file, format)
+}
+
+// flattenOnWhite composites an image onto an opaque white
+// background for JPEG encoding (JPEG has no transparency; Go's
+// encoder would otherwise render transparent pixels black).
+// Opaque images are returned unchanged.
+func flattenOnWhite(src image.Image) image.Image {
+	if o, ok := src.(interface{ Opaque() bool }); ok && o.Opaque() {
+		return src
+	}
+	bounds := src.Bounds()
+	dst := image.NewRGBA(bounds)
+	draw.Draw(dst, bounds, &image.Uniform{color.White}, image.Point{}, draw.Src)
+	draw.Draw(dst, bounds, src, bounds.Min, draw.Over)
+	return dst
 }
 
 // ShowFeaturesDialog displays a professional dialog with feature descriptions

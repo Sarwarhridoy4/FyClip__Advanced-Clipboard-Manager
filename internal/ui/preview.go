@@ -3,12 +3,15 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
@@ -60,13 +63,17 @@ const (
 
 // PreviewPane displays preview of selected item
 type PreviewPane struct {
-	manager   *clipboard.Manager
-	text      *widget.RichText
-	label     *widget.Label // For plain text display
-	scroll    *container.Scroll
-	image     *canvas.Image
-	copyBtn   *widget.Button
-	container *fyne.Container
+	manager *clipboard.Manager
+	window  fyne.Window // for save dialogs (image download)
+	text    *widget.RichText
+	label   *widget.Label // For plain text display
+	scroll  *container.Scroll
+	image   *canvas.Image
+	copyBtn *widget.Button
+	// downloadBtn saves the previewed image as PNG/JPEG; only
+	// shown for image items.
+	downloadBtn *widget.Button
+	container   *fyne.Container
 
 	// renderRich false = show TypeText items as plain text (U6
 	// default): no markdown reinterpretation, no injected banners.
@@ -120,10 +127,12 @@ func capPreview(content string) (string, bool) {
 	return s, true
 }
 
-// NewPreviewPane creates a new preview pane
-func NewPreviewPane(manager *clipboard.Manager) *PreviewPane {
+// NewPreviewPane creates a new preview pane. window may be nil
+// (tests); the image download button then does nothing.
+func NewPreviewPane(manager *clipboard.Manager, window fyne.Window) *PreviewPane {
 	pp := &PreviewPane{
 		manager: manager,
+		window:  window,
 	}
 
 	// Markdown-capable rich text
@@ -168,6 +177,12 @@ func NewPreviewPane(manager *clipboard.Manager) *PreviewPane {
 	pp.copyBtn.Importance = widget.LowImportance
 	pp.copyBtn.Hide()
 
+	// Image download (PNG/JPEG via the shared format dialog);
+	// shown only while an image item is previewed.
+	pp.downloadBtn = widget.NewButtonWithIcon("Download", theme.DownloadIcon(), pp.onDownloadImage)
+	pp.downloadBtn.Importance = widget.LowImportance
+	pp.downloadBtn.Hide()
+
 	// "Render rich text" toggle (U6): off (default) shows text items
 	// verbatim as plain text; on restores JSON pretty-print / code
 	// detection banners.
@@ -197,7 +212,7 @@ func NewPreviewPane(manager *clipboard.Manager) *PreviewPane {
 	pp.fileActions.Hide()
 
 	pp.container = container.NewBorder(
-		container.NewHBox(pp.renderRichCheck, layoutSpacer(), pp.fileActions, pp.copyBtn),
+		container.NewHBox(pp.renderRichCheck, layoutSpacer(), pp.fileActions, pp.downloadBtn, pp.copyBtn),
 		nil,
 		nil,
 		nil,
@@ -249,6 +264,7 @@ func (pp *PreviewPane) Refresh() {
 func (pp *PreviewPane) showText(item clipboard.Item) {
 	pp.image.Hide()
 	pp.fileActions.Hide()
+	pp.downloadBtn.Hide()
 	pp.copyBtn.Show()
 	pp.renderRichCheck.Show()
 
@@ -309,6 +325,7 @@ func (pp *PreviewPane) showCode(item clipboard.Item) {
 	pp.image.Hide()
 	pp.label.Hide()
 	pp.fileActions.Hide()
+	pp.downloadBtn.Hide()
 	pp.renderRichCheck.Hide()
 	pp.scroll.Show()
 	pp.copyBtn.Show()
@@ -333,6 +350,7 @@ func (pp *PreviewPane) showCode(item clipboard.Item) {
 func (pp *PreviewPane) showFile(item clipboard.Item) {
 	pp.image.Hide()
 	pp.label.Hide()
+	pp.downloadBtn.Hide()
 	pp.renderRichCheck.Hide()
 	pp.scroll.Show()
 	pp.copyBtn.Show()
@@ -519,6 +537,7 @@ func (pp *PreviewPane) showImage(item clipboard.Item) {
 	pp.scroll.Hide()
 	pp.renderRichCheck.Hide()
 	pp.fileActions.Hide()
+	pp.downloadBtn.Hide() // shown again below on successful render
 	pp.rawText = ""
 
 	if item.ImageData == "" && item.ImageBlobKey == "" {
@@ -530,6 +549,7 @@ func (pp *PreviewPane) showImage(item clipboard.Item) {
 	if pp.cachedImageID == item.ID && pp.cachedImageResource != nil {
 		pp.image.Resource = pp.cachedImageResource
 		pp.image.Show()
+		pp.downloadBtn.Show()
 		pp.image.Refresh()
 		pp.markRendered(item)
 		return
@@ -562,8 +582,58 @@ func (pp *PreviewPane) showImage(item clipboard.Item) {
 	pp.cachedImageResource = fyne.NewStaticResource("preview", imageBytes)
 	pp.image.Resource = pp.cachedImageResource
 	pp.image.Show()
+	pp.downloadBtn.Show()
 	pp.image.Refresh()
 	pp.markRendered(item)
+}
+
+// onDownloadImage saves the previewed image item to a file in
+// PNG or JPEG format (chosen via the shared format dialog, same
+// as the toolbar's Export). The item is resolved by ID at click
+// time so a history change cannot download the wrong image.
+func (pp *PreviewPane) onDownloadImage() {
+	if pp.window == nil || pp.manager == nil || pp.currentID == "" {
+		return
+	}
+	idx := pp.manager.FindIndexByID(pp.currentID)
+	if idx < 0 {
+		return
+	}
+	item, ok := pp.manager.GetItem(idx)
+	if !ok || item.Type != clipboard.TypeImage {
+		return
+	}
+
+	ShowImageFormatDialog(pp.window, func(selectedFormat string, err error) {
+		if err != nil {
+			return
+		}
+		defaultExtension := ".png"
+		if selectedFormat == "jpeg" {
+			defaultExtension = ".jpeg"
+		}
+		suggested := fmt.Sprintf("image_%s%s", time.Now().Format("20060102_150405"), defaultExtension)
+		fileSave := dialog.NewFileSave(func(writer fyne.URIWriteCloser, err error) {
+			if err != nil || writer == nil {
+				return
+			}
+			defer writer.Close()
+			formatToSave := selectedFormat
+			switch strings.ToLower(filepath.Ext(writer.URI().Path())) {
+			case ".jpg", ".jpeg":
+				formatToSave = "jpeg"
+			case ".png":
+				formatToSave = "png"
+			}
+			if err := SaveImageToWriter(pp.manager, item, writer, formatToSave); err != nil {
+				ShowNotification(fyne.CurrentApp(), fmt.Sprintf("Download failed: %v", err))
+				return
+			}
+			ShowNotification(fyne.CurrentApp(), "Image downloaded")
+		}, pp.window)
+		fileSave.SetFileName(suggested)
+		fileSave.Show()
+	})
 }
 
 // showImageError displays an error for image preview
@@ -573,6 +643,7 @@ func (pp *PreviewPane) showImageError(item clipboard.Item, errMsg string) {
 	pp.scroll.Hide()
 	pp.renderRichCheck.Hide()
 	pp.fileActions.Hide()
+	pp.downloadBtn.Hide()
 	pp.rawText = ""
 
 	info := fmt.Sprintf(
@@ -593,6 +664,7 @@ func (pp *PreviewPane) showImageError(item clipboard.Item, errMsg string) {
 func (pp *PreviewPane) clear() {
 	pp.rawText = ""
 	pp.copyBtn.Hide()
+	pp.downloadBtn.Hide()
 	pp.hasSelection = false
 	pp.lastItemID = ""
 	pp.currentID = ""
