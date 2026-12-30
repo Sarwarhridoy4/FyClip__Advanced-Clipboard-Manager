@@ -1209,27 +1209,22 @@ func (t *Toolbar) exportImage(item clipboard.Item) {
 			}
 			defer writer.Close()
 
-			filename := writer.URI().Path()
-			if !strings.HasSuffix(strings.ToLower(filename), ".png") &&
-				!strings.HasSuffix(strings.ToLower(filename), ".jpg") &&
-				!strings.HasSuffix(strings.ToLower(filename), ".jpeg") {
-				filename += defaultExtension
-			}
-
+			// Encode straight to the dialog's writer (not via
+			// os.Create on the same path, which can fail on
+			// Windows while the dialog holds the file open).
 			formatToSave := selectedFormat
-			ext := strings.ToLower(filepath.Ext(filename))
-			switch ext {
+			switch strings.ToLower(filepath.Ext(writer.URI().Path())) {
 			case ".jpg", ".jpeg":
 				formatToSave = "jpeg"
 			case ".png":
 				formatToSave = "png"
 			}
 
-			if err := SaveImage(t.manager, item, filename, formatToSave); err != nil {
+			if err := SaveImageToWriter(t.manager, item, writer, formatToSave); err != nil {
 				ShowNotification(t.app, fmt.Sprintf("Export failed: %v", err))
 				return
 			}
-			ShowNotification(t.app, fmt.Sprintf("Saved as %s", filepath.Base(filename)))
+			ShowNotification(t.app, fmt.Sprintf("Saved as %s", filepath.Base(writer.URI().Path())))
 		}, t.window)
 		fileSaveDialog.SetFileName(suggestedFilename)
 		fileSaveDialog.Show()

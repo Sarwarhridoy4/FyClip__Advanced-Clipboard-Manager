@@ -135,7 +135,7 @@ func TestHistoryRowPinButtonAtTrailingEdge(t *testing.T) {
 
 func TestPreviewCopyButtonAtTrailingEdge(t *testing.T) {
 	mgr := alignmentManager(t)
-	pp := NewPreviewPane(mgr)
+	pp := NewPreviewPane(mgr, nil)
 	pp.renderRichCheck.Show()
 	pp.copyBtn.Show()
 

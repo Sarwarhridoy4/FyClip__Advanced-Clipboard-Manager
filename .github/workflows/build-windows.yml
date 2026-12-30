@@ -8,7 +8,7 @@ name: Build Windows Installer
 # workflow finishes first creates it and the other appends its assets).
 #
 # Manual runs (workflow_dispatch) attach the installer to an existing
-# release tag — e.g. tag=v2.9.1 retroactively adds the Windows setup
+# release tag — e.g. tag=v2.10.0 retroactively adds the Windows setup
 # .exe to that release. Dispatch from `production` (which contains
 # this workflow and the current innosetup.iss); the app version
 # stamped into the binary and the installer comes from the tag input.
@@ -21,7 +21,7 @@ on:
       tag:
         description: 'Release tag to attach the installer to (e.g. v2.9.1)'
         required: true
-        default: 'v2.9.1'
+        default: 'v2.10.0'
         type: string
 
 permissions:

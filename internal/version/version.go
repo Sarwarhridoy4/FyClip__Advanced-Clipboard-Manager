@@ -3,7 +3,7 @@
 package version
 
 // Version is the application version, set during build
-var Version = "2.9.1"
+var Version = "2.10.0"
 
 // BuildTime is the build timestamp, set during build
 var BuildTime = "2026-12-30 00:00:00 UTC"
