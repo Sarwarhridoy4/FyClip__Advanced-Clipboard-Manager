@@ -2,8 +2,8 @@
 Icon = "icon.png"
 Name = "FyClip"
 ID = "com.sarwar.fyclip"
-Version = "2.10.0"
-Build = 49
+Version = "2.10.1"
+Build = 50
 
 [LinuxAndBSD]
 GenericName = "Clipboard Manager"

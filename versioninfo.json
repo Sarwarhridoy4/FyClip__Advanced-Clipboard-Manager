@@ -3,13 +3,13 @@
         "FileVersion": {
             "Major": 2,
             "Minor": 10,
-            "Patch": 0,
+            "Patch": 1,
             "Build": 0
         },
         "ProductVersion": {
             "Major": 2,
             "Minor": 10,
-            "Patch": 0,
+            "Patch": 1,
             "Build": 0
         },
         "FileFlagsMask": "3f",
@@ -22,14 +22,14 @@
         "Comments": "Advanced Clipboard Manager",
         "CompanyName": "Sarwar Hossain",
         "FileDescription": "FyClip - Advanced Clipboard Manager",
-        "FileVersion": "2.10.0.0",
+        "FileVersion": "2.10.1.0",
         "InternalName": "FyClip",
         "LegalCopyright": "",
         "LegalTrademarks": "",
         "OriginalFilename": "FyClip.exe",
         "PrivateBuild": "",
         "ProductName": "FyClip",
-        "ProductVersion": "2.10.0",
+        "ProductVersion": "2.10.1",
         "SpecialBuild": ""
     },
     "VarFileInfo": {
