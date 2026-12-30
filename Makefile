@@ -9,6 +9,9 @@ BUILD_TIME := $(shell date -u '+%Y-%m-%d_%H:%M:%S')
 VERSION_PACKAGE := github.com/Sarwarhridoy4/FyClip---Advanced-Clipboard-Manager/internal/version
 LDFLAGS := -ldflags "-s -w -X main.Version=${VERSION} -X main.BuildTime=${BUILD_TIME} -X ${VERSION_PACKAGE}.Version=${VERSION} -X ${VERSION_PACKAGE}.BuildTime=${BUILD_TIME}"
 LDFLAGS_DEBUG := -ldflags "-X main.Version=${VERSION} -X main.BuildTime=${BUILD_TIME} -X ${VERSION_PACKAGE}.Version=${VERSION} -X ${VERSION_PACKAGE}.BuildTime=${BUILD_TIME}"
+# Windows GUI-subsystem build: -H=windowsgui stops a console window
+# opening next to the GUI (only valid when GOOS=windows).
+LDFLAGS_WINDOWS := -ldflags "-s -w -H=windowsgui -X main.Version=${VERSION} -X main.BuildTime=${BUILD_TIME} -X ${VERSION_PACKAGE}.Version=${VERSION} -X ${VERSION_PACKAGE}.BuildTime=${BUILD_TIME}"
 
 # Go parameters
 GO := go
@@ -63,7 +66,7 @@ build-darwin:
 build-windows:
 	@echo "Building for Windows..."
 	@mkdir -p $(OUTPUT_DIR)/windows
-	GOOS=windows GOARCH=amd64 $(GOBUILD) -o $(OUTPUT_DIR)/windows/$(BINARY_NAME).exe .
+	GOOS=windows GOARCH=amd64 $(GOCMD) build $(LDFLAGS_WINDOWS) -o $(OUTPUT_DIR)/windows/$(BINARY_NAME).exe .
 
 # Run tests
 .PHONY: test

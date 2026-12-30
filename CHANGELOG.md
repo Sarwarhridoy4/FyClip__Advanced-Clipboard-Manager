@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Windows Console Window**: The Windows build is now a GUI-subsystem binary (`-H=windowsgui`), so launching FyClip shows only the GUI — no cmd/console window opens beside it (log output is no longer visible on Windows)
+
 ## [2.9.0] - 2026-12-29
 
 ### Added
