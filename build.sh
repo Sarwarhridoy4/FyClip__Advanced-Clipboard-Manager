@@ -18,6 +18,11 @@ APP_NAME="FyClip Clipboard Manager"
 BIN_NAME="fyclip"
 APP_ID="com.sarwar.fyclip"
 PKG_NAME="fyclip"
+# AppImage file name: application name only, no version/architecture.
+# AppImageHub (appimage.github.io) rejects names like
+# fyclip_2.9.0_x86_64.AppImage ("use the name of the application
+# instead"); the stable name also stays valid across releases.
+APPIMAGE_NAME="FyClip.AppImage"
 AUTHOR="Sarwar Hossain"
 EMAIL="sarwarhridoy4@gmail.com"
 DIST_DIR="dist"
@@ -299,7 +304,7 @@ get_version() {
     if [ -n "${tag}" ]; then
         printf '%s\n' "${tag#v}"
     else
-        printf '%s\n' "2.9.0"
+        printf '%s\n' "2.9.1"
     fi
 }
 
@@ -439,7 +444,7 @@ main() {
     mkdir -p "${DIST_DIR}" "${WORK_DIR}"
     rm -rf "${FYNE_ROOT}" "${DEB_ROOT}" "${APPDIR}"
     rm -f "${DIST_DIR}/${PKG_NAME}_${VERSION}_${ARCH}.deb" \
-           "${DIST_DIR}/${PKG_NAME}_${VERSION}_${APPIMAGE_ARCH}.AppImage" \
+           "${DIST_DIR}/${APPIMAGE_NAME}" \
            "${DIST_DIR}/${PKG_NAME}_${VERSION}_${ARCH}.tar.gz" \
            "${APP_NAME}.tar.xz"
 
@@ -600,10 +605,10 @@ EOF
     # --appimage-extract-and-run removed (testing flag, not for production)
     "${APPIMAGE_TOOL}" \
         "${APPDIR_ABS}" \
-        "${PKG_NAME}_${VERSION}_${APPIMAGE_ARCH}.AppImage"
+        "${APPIMAGE_NAME}"
     cd - >/dev/null
 
-    log_success "AppImage built: ${DIST_DIR}/${PKG_NAME}_${VERSION}_${APPIMAGE_ARCH}.AppImage"
+    log_success "AppImage built: ${DIST_DIR}/${APPIMAGE_NAME}"
     fi
     
     # ---------------------------------------------------------------------
@@ -681,8 +686,8 @@ sudo apt-get install -f  # Install dependencies
 
 ### Using AppImage
 ```bash
-chmod +x fyclip_<version>_x86_64.AppImage
-./fyclip_<version>_x86_64.AppImage
+chmod +x FyClip.AppImage
+./FyClip.AppImage
 ```
 
 ### Using Tarball
@@ -868,7 +873,7 @@ EOF
         echo -e "Debian:   ${BLUE}${DIST_DIR}/${PKG_NAME}_${VERSION}_${ARCH}.deb${NC}"
     fi
     if [ "${BUILD_APPIMAGE}" = true ]; then
-        echo -e "AppImage: ${BLUE}${DIST_DIR}/${PKG_NAME}_${VERSION}_${APPIMAGE_ARCH}.AppImage${NC}"
+        echo -e "AppImage: ${BLUE}${DIST_DIR}/${APPIMAGE_NAME}${NC}"
     fi
     if [ "${BUILD_TARBALL}" = true ]; then
         echo -e "Tarball:  ${BLUE}${DIST_DIR}/${PKG_NAME}_${VERSION}_${ARCH}.tar.gz${NC}"
