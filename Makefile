@@ -66,6 +66,12 @@ build-darwin:
 build-windows:
 	@echo "Building for Windows..."
 	@mkdir -p $(OUTPUT_DIR)/windows
+	@# Embed icon.ico + version info (versioninfo.json) as a .syso so
+	@# the exe has a taskbar/Explorer icon; needs
+	@# `go install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@latest`
+	@if command -v goversioninfo >/dev/null 2>&1; then \
+		goversioninfo -64 -o=fyclip_windows_amd64.syso versioninfo.json; \
+	fi
 	GOOS=windows GOARCH=amd64 $(GOCMD) build $(LDFLAGS_WINDOWS) -o $(OUTPUT_DIR)/windows/$(BINARY_NAME).exe .
 
 # Run tests

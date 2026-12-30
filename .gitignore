@@ -6,6 +6,7 @@ dist
 # Build artifacts to ignore (not versioned)
 bin/
 *.exe
+*.syso
 *.log
 FyClip*
 FyClip.AppDir*

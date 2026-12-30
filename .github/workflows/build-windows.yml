@@ -64,6 +64,34 @@ jobs:
           choco install mingw -y --no-progress
         }
 
+    # Both the installer (innosetup.iss) and the exe's embedded version
+    # info (versioninfo.json) take their version from the release tag,
+    # not from whatever happens to be committed.
+    - name: Stamp versions from tag
+      shell: bash
+      env:
+        VERSION: ${{ steps.tag.outputs.version }}
+      run: |
+        sed -i -E "s/#define MyAppVersion \"[^\"]*\"/#define MyAppVersion \"${VERSION}\"/" innosetup.iss
+        MAJOR="${VERSION%%.*}"; REST="${VERSION#*.}"; MINOR="${REST%%.*}"; PATCH="${REST##*.}"
+        sed -i -E "s/\"Major\": [0-9]+/\"Major\": ${MAJOR}/g; s/\"Minor\": [0-9]+/\"Minor\": ${MINOR}/g; s/\"Patch\": [0-9]+/\"Patch\": ${PATCH}/g; s/\"FileVersion\": \"[0-9.]+\"/\"FileVersion\": \"${VERSION}.0\"/g; s/\"ProductVersion\": \"[0-9.]+\"/\"ProductVersion\": \"${VERSION}\"/g" versioninfo.json
+        grep -m1 'MyAppVersion' innosetup.iss
+        grep -E '"Major"|"Minor"|"Patch"|"FileVersion"|"ProductVersion"' versioninfo.json
+
+    # Embeds icon.ico (taskbar/Alt-Tab/Explorer icon) and version info
+    # into the exe as fyclip_windows_amd64.syso, which `go build` in
+    # the repo root then links automatically. Without this the exe
+    # has no icon resource and Windows shows the default Go icon.
+    - name: Embed app icon and version info (goversioninfo)
+      shell: pwsh
+      run: |
+        go install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@latest
+        if ($LASTEXITCODE -ne 0) { throw "goversioninfo install failed with exit code $LASTEXITCODE" }
+        $bin = Join-Path (go env GOPATH) "bin\goversioninfo.exe"
+        & $bin -64 -o=fyclip_windows_amd64.syso versioninfo.json
+        if ($LASTEXITCODE -ne 0) { throw "goversioninfo failed with exit code $LASTEXITCODE" }
+        Get-Item fyclip_windows_amd64.syso
+
     - name: Build Windows executable
       shell: bash
       env:
@@ -78,15 +106,12 @@ jobs:
           -o bin/windows/FyClip.exe .
         ls -lh bin/windows/
 
-    # The installer version comes from the release tag, not from
-    # whatever happens to be committed in innosetup.iss.
-    - name: Stamp installer version from tag
-      shell: bash
-      env:
-        VERSION: ${{ steps.tag.outputs.version }}
-      run: |
-        sed -i -E "s/#define MyAppVersion \"[^\"]*\"/#define MyAppVersion \"${VERSION}\"/" innosetup.iss
-        grep -m1 'MyAppVersion' innosetup.iss
+    - name: Upload Windows executable artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: fyclip-windows-exe-${{ steps.tag.outputs.version }}
+        path: bin/windows/FyClip.exe
+        if-no-files-found: error
 
     - name: Compile Inno Setup installer
       shell: pwsh
